@@ -20,7 +20,7 @@ from .math_utils import find_confidence_intervals, cps, delinearize, adelineariz
 
 from .block_repo import *
 from .emp_model  import ReddModel
-from .canvas import plot_GM_Estimator, plot_beta_density, plot_trace2, plot_KeplerianModel, super_plots, plot_histograms, plot_betas, plot_rates, plot_AstrometricModel
+from .canvas import plot_GM_Estimator, plot_beta_density, plot_trace2, plot_KeplerianModel, super_plots, plot_histograms, plot_betas, plot_rates, plot_AstrometricModel, plot_corner_dfm
 from .globals import _CORES, _PLATFORM_SYSTEM
 
 from tabulate import tabulate
@@ -84,6 +84,8 @@ class emp_retainer(object):
         self.evidence = (-np.inf, np.inf)
         self.debug = Debugger()
 
+        self.include_data = ['RV', 'PM', 'AM']
+
 
     def _init_model_config(self):
         self.moav = {'order':0,
@@ -93,12 +95,13 @@ class emp_retainer(object):
         self.magnetic_cycle = 0
         self.rotation_period = 0
 
-
         self.eccentricity_limits = [0, 1]
         self.eccentricity_prargs = [0, 0.1]
 
         self.jitter_limits = [0, 1]
         self.jitter_prargs = [5, 5]
+
+        self.accel_unit = 'year'
 
 
     def _init_postprocess_config(self):
@@ -943,6 +946,13 @@ class emp_painter(object):
                            'function':plot_trace2,
                            'nice_name':'PLOT ARVIZ',
                            }
+        
+        self.plot_corner_dfm = {'temps':None,
+                                'name':'plot_corner_dfm',
+                                'function':plot_corner_dfm,
+                                'nice_name':'PLOT CORNER DFM',
+                                }
+
 
         self.plot_periodogram = {'name':'plot_periodogram',
                                  'nice_name':'Plotting Periodogram',
@@ -1034,6 +1044,10 @@ class emp_painter(object):
                           'eng_name':self.engine__.__name__,
                           'my_model':self.model,
                           },
+            'plot_corner_dfm':{'sampler':plot_trace_backend,
+                               'eng_name':self.engine__.__name__,
+                               'my_model':self.model,
+                               },
             'plot_beta_density':{'betas':plot_betas_betas_last},
 
                           }
@@ -1129,7 +1143,13 @@ class emp_painter(object):
                         pi['burnin'] = self.reddemcee_discard
                         pi['thin'] = self.reddemcee_thin
 
-                
+                if pi['name'] == 'plot_corner_dfm':
+                    if self.FPTS:
+                        pi['plot'] = False
+                    else:
+                        pi['temps'] = 0
+                        pi['burnin'] = self.reddemcee_discard
+                        pi['thin'] = self.reddemcee_thin
 
         if self.engine__.__name__ == 'dynesty':
             self.plot_posteriors['chain_alpha'] = 1.0
@@ -1146,6 +1166,11 @@ class emp_painter(object):
                     pi['temps'] = 0
                     pi['burnin'] = 0
                     pi['thin'] = 1
+
+                if pi['name'] == 'plot_corner_dfm':
+                    pi['temps'] = 0
+                    pi['burnin'] = 0
+                    pi['thin'] = 1        
             
 
 class emp_stats(object):
@@ -1302,7 +1327,7 @@ class model_manager(object):
 
 
     def add_acceleration(self):
-        ab = AccelerationBlock(self.acceleration)
+        ab = AccelerationBlock(self.acceleration, accel_unit=self.accel_unit)
         self._limits_append_block(ab)
 
 
@@ -2002,7 +2027,7 @@ class emp_counsil(object):
         # LOGGER
         if self.engine__.__name__ == 'reddemcee':
             setup_info = 'Temps, Walkers, Sweeps, Steps  : '
-            setup_info2 = list(self.engine_config['setup'])
+            setup_info2 = str(self.engine_config['setup'])
             size_info = [len(self.chain[t]) for t in range(len(self.chain))]
         elif self.engine__.__name__ == 'dynesty':
             setup_info = 'Live Points                       : '
@@ -2327,7 +2352,8 @@ class Simulation(emp_retainer, model_manager,
     def load_data(self, folder_name):
         self.starname = folder_name
         self.data_wrapper = DataWrapper(folder_name,
-                                        read_loc=self.read_loc)
+                                        read_loc=self.read_loc,
+                                        include=self.include_data)
         self.logger('\n')
 
         for m in self.data_wrapper:
@@ -2956,6 +2982,7 @@ class Simulation(emp_retainer, model_manager,
             self.plot_rates,            # 6
             self.plot_gaussian_mixtures,
             self.plot_trace,            # 8
+            self.plot_corner_dfm,
             self.plot_astrometric_model,
         ]
 

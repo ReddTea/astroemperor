@@ -140,13 +140,17 @@ def OffsetBlock(number, marginalize=False):
     return Parameter_Block(my_params, block_attributes)
 
 
-def AccelerationBlock(accel):
+def AccelerationBlock(accel, accel_unit='year'):
     my_params = []
     for i in range(accel):
         accel_param = Parameter(pr.make_parameter(getattr(pr, 'dAcceleration')))
         if accel > 0:
-            accel_param.name += ' Order'
-            accel_param.unit = r'($\frac{m}{s day^%s}$)' % str(i + 1)
+            accel_param.unit = r'($\frac{m}{s day^%s}$)' % str(i + 1)  # holder
+
+            if accel_unit =='day':
+                accel_param.unit = r'($\frac{m}{s day^%s}$)' % str(i + 1)
+            elif accel_unit =='year':
+                accel_param.unit = r'($\frac{m}{s year^%s}$)' % str(i + 1)
             Parameter_add_number(accel_param, i+1)
 
         my_params.append(accel_param)
@@ -164,12 +168,13 @@ def AccelerationBlock(accel):
                         'number_':accel,
 
                         'bnumber_':0,
+                        'accel_unit':accel_unit,
                         'moav':0,
                         'slice':None,
                         'additional_priors_bool':None,
                         'dynamics_bool':None,
-                        'model_script':'acc.model',
-                        'write_args':['slice'],
+                        'model_script':f'acc.model',
+                        'write_args':['slice', 'accel_unit'],
                         'math_display_':math_display,
                         }
 
@@ -802,7 +807,10 @@ class SmartSetter(object):
 
     def set_Acceleration(self, b, *args, **kwargs):
         lims, priors, prargs = [], [], []
-        acc_lims = [-1, 1]
+        if b.accel_unit == 'day':
+            acc_lims = [-1, 1]
+        elif b.accel_unit == 'year':
+            acc_lims = [-365.25, 365.25]
         for _ in range(b.number_):
             lims.append(acc_lims)
             priors.append(self.uni)

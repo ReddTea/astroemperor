@@ -423,6 +423,9 @@ Y_ = my_data['RV'].values
 YERR_ = my_data['eRV'].values
 ndat = len(X_)
 
+X_day = my_data['BJD'].values
+X_year = my_data['BJD'].values / 365.25
+
 ''')        
 
 
@@ -992,8 +995,8 @@ def calc_astro(theta, plx):
     # Auxiliary constants
     alpha0 = K/sinI/1e3/auyr2kms  # au/yr
     beta0 = per/365.25*(K/1e3/auyr2kms)*sqrt1_e2/(2*np.pi)/sinI  # au
-    alpha = -alpha0 * plx
-    beta = -beta0 * plx  # mas
+    alpha = alpha0 * plx
+    beta = beta0 * plx  # mas
 
     # Sky plane coordinates
     rasP = beta * (B*X + G*Y)
@@ -1347,8 +1350,8 @@ def calc_astro_new(theta, plx):
     beta0 = per/DAY_PER_YEAR*(K/PC_PER_KPC/AUYR2KMS)*sqrt1_e2/(2*np.pi)/sinI  # au
     # TODO: define alpha and beta as negative for \Omega = \Omega + \pi
     # TODO: we want it positive!
-    alpha = -alpha0 * plx
-    beta = -beta0 * plx  # mas
+    alpha = alpha0 * plx
+    beta = beta0 * plx  # mas
 
     # Sky plane coordinates
     rasP = beta * (B*X + G*Y)

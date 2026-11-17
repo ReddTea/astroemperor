@@ -201,7 +201,7 @@ dStaract = {'name':'Staract',
 
 #######
 
-dAcceleration = {'name':'Acceleration',
+dAcceleration = {'name':'Acceleration Order',
                  'unit':r'($\frac{m}{s day}$)',
                  'is_circular':False,
                  'is_hou':False,

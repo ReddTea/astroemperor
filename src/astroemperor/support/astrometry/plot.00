@@ -31,8 +31,8 @@ if True:
         # Auxiliary constants
         alpha0 = K/sinI/PC_PER_KPC/AUYR2KMS  # au/yr
         beta0 = per/DAY_PER_YEAR*(K/PC_PER_KPC/AUYR2KMS)*sqrt1_e2/(2*np.pi)/sinI  # au
-        alpha = -alpha0 * plx
-        beta = -beta0 * plx  # mas
+        alpha = alpha0 * plx
+        beta = beta0 * plx  # mas
 
         # Sky plane coordinates
         rasP = beta * (B*X + G*Y)
@@ -87,8 +87,8 @@ if True:
         # Auxiliary constants
         alpha0 = K/sinI/PC_PER_KPC/AUYR2KMS  # au/yr
         beta0 = per/DAY_PER_YEAR*(K/PC_PER_KPC/AUYR2KMS)*sqrt1_e2/(2*np.pi)/sinI  # au
-        alpha = -alpha0 * plx
-        beta = -beta0 * plx  # mas
+        alpha = alpha0 * plx
+        beta = beta0 * plx  # mas
 
         # Sky plane coordinates
         rasP = beta * (B*X + G*Y)
@@ -145,8 +145,8 @@ if True:
         # Auxiliary constants
         alpha0 = K/sinI/PC_PER_KPC/AUYR2KMS  # au/yr
         beta0 = per/DAY_PER_YEAR*(K/PC_PER_KPC/AUYR2KMS)*sqrt1_e2/(2*np.pi)/sinI  # au
-        alpha = -alpha0 * plx
-        beta = -beta0 * plx  # mas
+        alpha = alpha0 * plx
+        beta = beta0 * plx  # mas
 
         # Sky plane coordinates
         rasP = beta * (B*X + G*Y)

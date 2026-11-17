@@ -15,7 +15,7 @@ def get_support(path):
 
 
 class DataWrapper(object):
-    def __init__(self, target_name, read_loc=''):
+    def __init__(self, target_name, read_loc='', include=[]):
         self.target_name = target_name
         self.modes = {'RV':{'PATH':f'{read_loc}datafiles/{self.target_name}/RV/',
                             'KEY':'RV',
@@ -37,13 +37,17 @@ class DataWrapper(object):
                                'df_gost', 'df_hipgaia', 'df_hip',
                                ]
 
+        self.include = include
+
         self.activate()
 
 
     def activate(self):
         for m in self:
-            p = m['PATH']
             m['use'] = False
+            if m['KEY'] not in self.include:
+                continue
+            p = m['PATH']
             if os.path.exists(p):
                 # macos fix
                 filenames = [fn for fn in sorted(os.listdir(p)) if fn != '.DS_Store']

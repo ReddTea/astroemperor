@@ -216,6 +216,8 @@ def plot_trace(sampler=None, eng_name='', my_model=None, options={}):
     try:
         if eng_name == 'reddemcee':
             import arviz as az
+            az.rcParams['plot.max_subplots'] = 60
+
             arviz_data = az.from_emcee(sampler=sampler,
                                         var_names=vn)
             
@@ -411,6 +413,8 @@ def plot_trace2(sampler=None, eng_name='', my_model=None, options={}):
                 vn_b = np.array(b.get_attr('name'))[b.C_]
                 circ_var_names = vn_b[np.array(b.get_attr('is_circular'))[b.C_]]
 
+                color_b = [Color_Cycler[b.bnumber_-1]]
+
                 # TRACES
                 if dothis[0]:
                     savefigname = saveplace + 'traces/' + f'{trace_mode_dic[0]} {b.name_}.{fmt}'
@@ -456,6 +460,22 @@ def plot_trace2(sampler=None, eng_name='', my_model=None, options={}):
                     #pbar = tqdm(total=1)
                     #cmap_ = 
                     savefigname = saveplace + 'cornerplots/' + f'{trace_mode_dic[3]} {b.name_}.{fmt}'
+
+                    az.plot_pair(arviz_data,
+                                var_names=vn_b,
+                                triangle='lower',
+                                marginal={'color':'k'},
+                                marginal_kind='kde',
+                                visuals={'scatter':False,
+                                        'contour':True,
+                                        'contourf':{'cmap':mk_cmap(color_b, ncolors=100)},
+                                        'dist':{'color':color_b[0], 'lw':2},
+                                        },
+                                figure_kwargs={'figsize':(3*len(vn_b), 3*len(vn_b)),},
+                                )
+
+
+                    '''
                     az.plot_pair(arviz_data,
                                  var_names=vn_b,
                                  figsize=(3*len(vn_b), 3*len(vn_b)),
@@ -490,7 +510,7 @@ def plot_trace2(sampler=None, eng_name='', my_model=None, options={}):
 
 
                                 )
-
+                    '''
                     pl.tight_layout()
                     pl.subplots_adjust(hspace=0)
                     pl.subplots_adjust(wspace=0)
@@ -586,7 +606,52 @@ def plot_trace2(sampler=None, eng_name='', my_model=None, options={}):
         print(f'Trace plot for {trace_mode_dic[0]} failed!')
 
 
+def plot_corner_dfm(sampler=None, eng_name='', my_model=None, options={}):
+    #az.rcParams['plot.max_subplots'] = 60
+    import corner
+    if True:
+        saveplace = options['saveloc'] + '/plots/arviz/'
+        fmt = options['format']
+        burnin = options['burnin']
+        thin = options['thin']
 
+    pbar = tqdm(total=len([1 for _ in my_model]))
+
+    if True:
+        if eng_name == 'reddemcee':
+            data_to_plot = sampler.get_chain(flat=True,
+                                             discard=burnin,
+                                             thin=thin)
+            for b in my_model:
+                if b.ndim_ == 0:
+                    pbar.update(1)
+                    break
+                vn_b = np.array(b.get_attr('mininame'))[b.C_]
+                savefigname = saveplace + f'corner {b.name_}.{fmt}'
+                color_b = Color_Cycler[b.bnumber_]
+                fig = corner.corner(data_to_plot[:, b.slice],
+                                    color=color_b,
+                                    labels=vn_b,
+                                    #truths=b.get_attr('value'),
+                                    label_kwargs={'fontsize':20},
+                                    )  # might be sim.ajuste
+                for ax in fig.axes:
+                    for spine in ax.spines.values():
+                        spine.set_linewidth(2)
+                    ax.tick_params(labelsize=20)
+
+                pl.tight_layout()
+                pl.subplots_adjust(hspace=0)
+                pl.subplots_adjust(wspace=0)
+                pl.savefig(savefigname)
+                pl.close()
+                
+                pbar.update(1)
+                pl.close('all')
+                gc.collect()
+        else:
+            print(f'Plot Corner DFM not yet built for {eng_name}')
+    pass
 
 
 #plot_trace2(sim.sampler.backend[0], sim.engine__.__name__, sim.model, sim.plot_all_list[-1])

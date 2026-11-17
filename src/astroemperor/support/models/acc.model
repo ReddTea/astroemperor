@@ -1,2 +1,2 @@
-    # it is in ms per day!
-    model0 += np.polyval(np.concatenate([theta[{}], [0]]), (X_ - X_[0]))
+    # it is in ms/yr as default!
+    model0 += np.polyval(np.concatenate([theta[{0}], [0]]), (X_{1} - X_{1}[0]))
