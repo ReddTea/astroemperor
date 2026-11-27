@@ -1,0 +1,5 @@
+def LogUniform(x, limits, args):
+    low, high = limits
+    if 0 < low <= x <= high and low < high:
+        return -np.log(x) - np.log(np.log(high) - np.log(low))
+    return -np.inf
