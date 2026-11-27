@@ -2,7 +2,8 @@
 
 Activity pre-analysis provides advisory explanations and concrete alternative
 Emperor configurations. It does not confirm planets or automatically discard
-RV signals. It adds no mandatory dependency and makes no archive requests.
+RV signals. It adds no mandatory dependency. Network requests occur only when
+the separate optional SIMBAD lookup is explicitly enabled.
 The default `sim.pre_analysis = False` retains the legacy loader, construction,
 initialization and sampling paths. In particular, legacy headerless trailing
 columns keep their historical `switch_SA` behavior.
@@ -95,7 +96,64 @@ including a deliberate mass of 1. The library default mass is unavailable for
 diagnostic interpretation. Radius, v sin i, identifiers, coordinates and
 evolutionary classification are optional. Loaded astrometric coordinates
 supply coordinates only; no mass or stellar periods are inferred. There is no
-network fallback. Missing metadata does not stop numerical analysis.
+network fallback by default. Missing metadata does not stop numerical analysis.
+
+### Optional local catalogue and SIMBAD enrichment
+
+Both routines are disabled by default and run only inside enabled pre-analysis:
+
+```python
+sim.pre_analysis = True
+sim.pre_analysis_config.update({
+    'stellar_catalogue': True,  # default False: inspect local datafiles/<target>/AM/
+    'simbad': True,             # default False: query France, then Harvard on failure
+    'stellar_catalogue_config': {'max_files': 16, 'max_rows': 1000},
+    'simbad_config': {'timeout': 5.0, 'max_requests': 12, 'cache_days': 30},
+})
+sim.load_data('HD55693')
+```
+
+Local Hipparcos/Gaia files are tried first when `stellar_catalogue=True`, even
+when `include_data=['RV']`; this does not enable an astrometric fit. Only fields
+actually present in a catalogue are used. Supported files include named CSV,
+JSON and whitespace catalogue tables such as `*_hipgaia.hg123`. Explicit field
+maps can be supplied through `stellar_catalogue_config['columns']`. Ambiguous
+multi-object files are skipped. Gaia/Hip identifiers remain exact strings.
+Catalogue interval bounds are retained as bounds, without inventing a Gaussian
+uncertainty. Astrometric coordinates do not supply physical stellar properties.
+
+The independent `simbad=True` option fills fields still unavailable after the
+local step. France is tried first, with the Harvard TAP mirror used after a
+failed connection/query. It uses only Python's standard library. Requests,
+rows, response bytes and request timeouts are bounded. Unavailable services or
+missing catalogue files are recorded and do not stop numerical analysis.
+
+Supported stored quantities include `rotation_period` (Prot),
+`magnetic_cycle_period` (Pmag), `spectral_type`, `luminosity` in solar luminosities,
+`b_v` in magnitudes, `vsini` in km/s, `stellar_radius` in solar radii, `teff` in K,
+and separate `rhk_prime` (linear, dimensionless) / `log_rhk_prime` (dex).
+The bounded SIMBAD reader retrieves documented spectral classification,
+projected rotation velocity, effective temperature and Johnson B/V photometry.
+It computes B-V from returned B and V magnitudes, retaining both citations and
+the independent-error propagation assumption. SIMBAD does not provide every
+requested quantity through these supported tables: Prot, Pmag, physical radius,
+luminosity and R'HK remain unavailable unless supplied locally or explicitly.
+Generic variability periods, angular diameters, Gaia BP-RP and luminosity
+classes are not substituted for those quantities.
+
+Precedence is explicit user input, existing stellar file, local catalogue, then
+SIMBAD. Each retained value records its source, units, uncertainty provenance,
+and available citation/bibcode/reference URLs. If an original paper reference is
+absent, the local file or SIMBAD object URL remains the traceable source; a
+paper citation is not invented. Retrieval attempts, limitations and skipped
+fields are saved under `metadata_retrieval` in the stellar JSON and diagnostics.
+
+SIMBAD results, including unavailable fields, are cached in the stellar file for
+30 days by default; failed requests use a one-hour cache. This prevents each
+alternative model from repeating the same lookup. Use
+`simbad_config={'refresh': True}` to request a fresh lookup, or configure
+`cache_days` / `failure_cache_seconds`. The notebook exposes both lookup flags
+as False and retains its existing HD55693-only sampling setting.
 
 ## Numerical products and interpretation
 

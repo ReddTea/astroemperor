@@ -92,11 +92,22 @@ C_epoch = f**2 * C_base + j**2 * I
 C_catalogue = f_H**2 * C_H_base + j_H**2 * (L_H @ L_H.T)
 ```
 
-The catalogue expression gives jitter-induced correlations and the appropriate units for positions, parallaxes and proper motions. The sampled noise parameters leave `L_H` fixed. In the Hip2 epoch mode the scale acts on the baseline that already includes the 2.25 mas dispersion. `Jitter Hipparcos` describes additional scatter beyond that baseline, and can be fixed at zero. If all formal errors within a dataset are equal and independent, only the combination `f**2 * sigma_base**2 + j**2` is identifiable from those measurements. Setting a fixed `transit_jitter` in `load_gaia_dr4` adds a shared covariance within each transit as part of the baseline. Fitted Gaia jitter remains independent across CCD measurements.
+The catalogue expression gives jitter-induced correlations and the appropriate units for positions, parallaxes and proper motions. The sampled noise parameters leave `L_H` fixed. In the Hip2 epoch mode the scale acts on the baseline that already includes the 2.25 mas dispersion. `Jitter Hipp` describes additional scatter beyond that baseline, and can be fixed at zero. If all formal errors within a dataset are equal and independent, only the combination `f**2 * sigma_base**2 + j**2` is identifiable from those measurements. Setting a fixed `transit_jitter` in `load_gaia_dr4` adds a shared covariance within each transit as part of the baseline. Fitted Gaia jitter remains independent across CCD measurements.
 
 These `astrometric_noise` options apply to the joint modes. GOST retains its legacy Hipparcos additive jitter and dimensionless Gaia catalogue covariance multiplier. Explicit `astrometric_noise` overrides in a legacy mode raise an error rather than changing the multiplier's units or being ignored.
 
 Each active mission has its own `sim.astrometric_noise` entry. `fit_jitter` defaults to `True`, with a uniform prior on [0, 20] mas for Hipparcos and [0, 5] mas for Gaia. `fit_error_scale` defaults to `False` and `error_scale` to 1.0. A sampled scale has a dimensionless log-uniform prior on [0.2, 5]. `fit_jitter=False, jitter=0.0` fixes the additional angular scatter at zero for controlled comparisons. The two scale switches can be changed independently.
+
+The parameter names used by conditions, plots, and reports are:
+
+| Definition | Parameter | Units | Symbol |
+| --- | --- | --- | --- |
+| `dJitterH` | `Jitter Hipp` | mas | `J⁽ᴴ⁾` |
+| `dJitterG` | `Jitter Gaia` | mas | `J⁽ᴳ⁾` |
+| `dJitterHs` | `Jitter Scalar Hipp` | dimensionless | `S⁽ᴴ⁾` |
+| `dJitterGs` | `Jitter Scalar Gaia` | dimensionless | `S⁽ᴳ⁾` |
+
+The `fit_error_scale`, `error_scale`, and `error_scale_prior` options control the corresponding `Jitter Scalar` parameter. Legacy GOST catalogue covariance uses `Jitter Scalar Gaia`, while HIPP2 and GDR4 epoch measurements use their mission's additive jitter. A scalar multiplies standard errors, so its square multiplies the covariance.
 
 ```python
 sim.astrometric_noise = {
