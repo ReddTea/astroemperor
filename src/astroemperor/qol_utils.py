@@ -1,4 +1,8 @@
 import os
+import sys
+from pathlib import Path
+from hashlib import sha256
+from importlib.util import module_from_spec, spec_from_file_location
 
 import pandas as pd
 import numpy as np
@@ -8,15 +12,99 @@ from sklearn.mixture import GaussianMixture
 from contextlib import contextmanager
 from tabulate import tabulate
 from .globals import _OS_ROOT
+from .gaia_iad import export_gaia_iad, read_gaia_epoch_csv, read_gaia_iad_metadata
 
 
 def get_support(path):
     return os.path.join(_OS_ROOT, 'support', path)
 
 
+def get_run_temp_directory(location):
+    """Resolve the shared temporary directory from a run or model output path."""
+    output = Path(location).resolve()
+    if output.name.startswith('k') and output.name[1:].isdigit():
+        output = output.parent
+    directory = output / 'temp'
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def load_generated_module(filename):
+    """Load generated source by path without changing sys.path or writing pyc files."""
+    filename = str(Path(filename).resolve())
+    name = '_astroemperor_generated_' + sha256(filename.encode()).hexdigest()[:20]
+    spec = spec_from_file_location(name, filename)
+    module = module_from_spec(spec)
+    previous = sys.modules.get(name)
+    sys.modules[name] = module
+    try:
+        exec(compile(Path(filename).read_text(), filename, 'exec'), module.__dict__)
+    except Exception:
+        if previous is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = previous
+        raise
+    return module
+
+
 class DataWrapper(object):
-    def __init__(self, target_name, read_loc='', include=[]):
+    ASTROMETRY_KEYS = ('ra', 'dec', 'parallax', 'pmra', 'pmdec')
+    IAD_COLUMNS = ('BJD', 'EPOCH', 'PARF', 'CPSI', 'SPSI', 'RES', 'SRES')
+    GAIA_CATALOGUES = ('GDR2', 'GDR3')
+
+    def __init__(self, target_name, read_loc='', include=None,
+                 astrometry_data=None, astrometry_reference=None,
+                 astrometry_solutions=None, astrometry_iad_options=None,
+                 activity_config=None):
+        """Load selected observations independently of their reference metadata.
+
+        ``astrometry_data=None`` prefers raw GDR4 CSV (or legacy IAD), adding HIPP2 when present;
+        without GDR4, GOST selects the DR2/DR3 catalogue path. Explicit selections
+        use hipp2_iad/gdr4_iad booleans and a catalogues sequence.
+        Reference solutions contain ref_epoch (JD), ra/dec (degrees), parallax
+        (mas), and pmra/pmdec (mas/year). pmra includes cos(dec).
+        """
         self.target_name = target_name
+        if activity_config is not None and not isinstance(activity_config, dict):
+            raise ValueError('activity_config must be None or a mapping')
+        # None keeps the complete legacy reader path, including its headerless
+        # input and normalization semantics. An empty mapping explicitly opts in.
+        self.activity_config = activity_config
+        self.astrometry_data = self._am_selection(astrometry_data)
+        self.astrometry_reference = astrometry_reference
+        if astrometry_iad_options is not None and not isinstance(astrometry_iad_options, dict):
+            raise ValueError('astrometry_iad_options must be a mapping of IAD source options')
+        self.astrometry_iad_options = {}
+        for name, options in (astrometry_iad_options or {}).items():
+            name = self._am_name(name)
+            if name not in ('HIPP2', 'GDR4') or not isinstance(options, dict):
+                raise ValueError('IAD options must name HIPP2 or GDR4 and contain a mapping')
+            options = dict(options)
+            kind = options.get('observation_kind', 'residual')
+            if kind not in ('residual', 'along_scan_position'):
+                raise ValueError('Unknown IAD observation_kind for ' + name)
+            # Raw Gaia CSV supplies its own observation kind and tangent point.
+            # Leave an omitted kind unset until the selected input is known.
+            if kind == 'along_scan_position' and (name != 'GDR4' or 'ra0' in options or 'dec0' in options):
+                try:
+                    origin = np.asarray([options['ra0'], options['dec0']], dtype=float)
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise ValueError(name + ' along-scan positions require numeric ra0 and dec0') from exc
+                if not np.isfinite(origin).all() or not -90 <= origin[1] <= 90:
+                    raise ValueError('Invalid along-scan tangent origin for ' + name)
+                options.update(ra0=float(origin[0]), dec0=float(origin[1]))
+            self.astrometry_iad_options[name] = options
+        if astrometry_solutions is not None and not isinstance(astrometry_solutions, dict):
+            raise ValueError('astrometry_solutions must be a mapping of named solutions')
+        self.astrometry_solutions = {}
+        for name, solution in (astrometry_solutions or {}).items():
+            key = self._am_name(name)
+            if key in self.astrometry_solutions:
+                raise ValueError('Duplicate astrometric reference solution: ' + key)
+            if not isinstance(solution, dict):
+                raise ValueError('Reference solution for ' + key + ' must be a mapping')
+            self.astrometry_solutions[key] = dict(solution)
         self.modes = {'RV':{'PATH':f'{read_loc}datafiles/{self.target_name}/RV/',
                             'KEY':'RV',
                             },
@@ -33,11 +121,9 @@ class DataWrapper(object):
         
         self.PM_empty_lists = []
 
-        self.AM_empty_lists = ['AM_labels','AM_sets',
-                               'df_gost', 'df_hipgaia', 'df_hip',
-                               ]
+        self.AM_empty_lists = ['AM_labels', 'AM_sets']
 
-        self.include = include
+        self.include = tuple(include or ())
 
         self.activate()
 
@@ -45,29 +131,65 @@ class DataWrapper(object):
     def activate(self):
         for m in self:
             m['use'] = False
+            m['filenames'] = []
+            m['logger_msg'] = ''
+            for attribute in getattr(self, f"{m['KEY']}_empty_lists"):
+                m[attribute] = []
+            if m['KEY'] == 'AM':
+                self.AM_set_data_constants()
             if m['KEY'] not in self.include:
                 continue
             p = m['PATH']
-            if os.path.exists(p):
-                # macos fix
-                filenames = [fn for fn in sorted(os.listdir(p)) if fn != '.DS_Store']
-
-                if len(filenames) > 0:
-                    m['use'] = True
-                    m['filenames'] = filenames
-                    for attribute in getattr(self, f"{m['KEY']}_empty_lists"):
-                        m[attribute] = []
-
-        for m in self:
+            if os.path.isdir(p):
+                m['filenames'] = [fn for fn in sorted(os.listdir(p))
+                                  if not fn.startswith('.') and os.path.isfile(os.path.join(p, fn))]
+            if m['KEY'] == 'AM':
+                # Explicit requests must be validated even when AM/ is absent.
+                m['logger_msg'] = self.mk_AM()
+                continue
+            m['use'] = bool(m['filenames'])
             if m['use']:
                 m['logger_msg'] = getattr(self, f"mk_{m['KEY']}")()
+
+    @staticmethod
+    def _am_name(name):
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError('Astrometric solution names must be nonempty strings')
+        name = name.strip().upper()
+        return {'HIP': 'HIPP2', 'HIP2': 'HIPP2', 'HIPP': 'HIPP2'}.get(name, name)
+
+    @classmethod
+    def _am_selection(cls, selection):
+        if selection is None:
+            return None
+        if not isinstance(selection, dict):
+            raise ValueError('astrometry_data must be None or a component mapping')
+        unknown = set(selection) - {'hipp2_iad', 'catalogues', 'gdr4_iad'}
+        if unknown:
+            raise ValueError('Unknown astrometry_data keys: ' + ', '.join(sorted(unknown)))
+        result = {}
+        for key in ('hipp2_iad', 'gdr4_iad'):
+            value = selection.get(key, False)
+            if not isinstance(value, (bool, np.bool_)):
+                raise ValueError(key + ' must be a boolean')
+            result[key] = bool(value)
+        cats = selection.get('catalogues', ())
+        if isinstance(cats, str) or not isinstance(cats, (list, tuple)):
+            raise ValueError('catalogues must be a list or tuple of GDR2/GDR3 names')
+        cats = tuple(cls._am_name(cat) for cat in cats)
+        if len(set(cats)) != len(cats) or set(cats) - set(cls.GAIA_CATALOGUES):
+            raise ValueError('catalogues must contain GDR2 and/or GDR3 without duplicates')
+        result['catalogues'] = tuple(cat for cat in cls.GAIA_CATALOGUES if cat in cats)
+        return result
         
 
     def mk_RV(self):
+        if self.activity_config is not None:
+            return self._mk_RV_diagnostics()
         m = self['RV']
         str2prt = ''
         for file in m['filenames']:
-            data = np.loadtxt('{0}{1}'.format(m['PATH'], file))
+            data = np.loadtxt('{0}{1}'.format(m['PATH'], file), ndmin=2)
             ndat, ncol = data.shape
 
             m['ndata'].append(ndat)
@@ -105,89 +227,287 @@ class DataWrapper(object):
         return str2prt
 
 
+    def _mk_RV_diagnostics(self):
+        """Preserve raw activity data outside the positional fitting frame."""
+        from .activity_inputs import read_activity_rv
+
+        m = self['RV']
+        m['diagnostics'] = []
+        message = ''
+        for instrument, filename in enumerate(m['filenames'], 1):
+            diagnostic, indices = read_activity_rv(
+                os.path.join(m['PATH'], filename), instrument, self.activity_config)
+            m['diagnostics'].append(diagnostic)
+            row_indices = diagnostic['model_row_indices']
+            if not len(row_indices):
+                raise ValueError('No finite RV observations with positive errors in ' + filename)
+            rv = diagnostic['rv'][row_indices].copy()
+            rv -= np.mean(rv)
+            columns = {'BJD': diagnostic['time'][row_indices],
+                       'RV': rv, 'eRV': diagnostic['rv_error'][row_indices],
+                       'Flag': np.full(len(row_indices), instrument, dtype=int)}
+            for j, entry in enumerate(indices):
+                raw = entry['values'][row_indices]
+                span = np.ptp(raw)
+                # Diagnostics retain the original units; this frame preserves
+                # the legacy SA range normalization for eligible regressors.
+                columns['Staract {} {}'.format(instrument, j)] = (
+                    (raw - np.min(raw)) / span * np.ptp(rv) + np.min(rv))
+                entry['model_column'] = 'Staract {} {}'.format(instrument, j)
+            frame = pd.DataFrame(columns, index=row_indices)
+            m['data'].append(frame)
+            m['ndata'].append(len(row_indices))
+            m['ncols'].append(3 + len(indices))
+            m['nsai'].append(len(indices))
+            m['labels'].append(filename)
+            message += '\nReading data from ' + filename
+        self.diagnostic_data = m['diagnostics']
+        return message
+
+
     def mk_AM(self):
         m = self['AM']
-        str2prt = ''
-
-
-        self.AM_set_data_constants()
-
-        self.AM_load_files()
-
-        self.AM_process_data()
-
-        #self.astrometry_epochs()
-
-        #self.astro_gost()
-
-        return str2prt
+        message = self.AM_load_files()
+        if m['use']:
+            self.AM_process_data()
+            times = [source['data']['BJD'].values for source in m['iad_sources'].values()]
+            if m['AM_cata']:
+                times.append(m['df_gost']['BJD'].values)
+            m['common_t'] = min(float(t.min()) for t in times)
+        return message
 
 
     def AM_process_data(self):
-        # which catalogs we are using
         m = self['AM']
-        if m['AM_cata'] == True:
-            # df_hg123
-            self.astrometry_hg123()
-
-        if m['AM_astro'] == True:
-            self.astrometry_astro()
-
-        if m['AM_hipp'] == True:
-            # df_hipp
+        self.astrometry_hg123()
+        if m['AM_hipp']:
             self.astrometry_hipp()
-
-        if m['AM_gost'] == True:
+        if m['AM_gdr4']:
+            self.astrometry_gdr4_iad()
+        if m['AM_cata']:
+            self.astrometry_astro()
             self.astrometry_gost()
-
-        #if identifier == 'hipgaia.astro':
-        #    m['df_astro'] = pd.read_csv(ff, sep=r'\s+')
-
-
-        if m['AM_relAst'] == True:
-            print('Relative Astrometry not yet implemented')
 
 
     def AM_load_files(self):
-        str2prt = ''
         m = self['AM']
+        inventory = {}
         for file in m['filenames']:
             identifier = file.split('_')[-1]
-            ff = m['PATH']+file
+            inventory.setdefault(identifier, []).append(file)
+        m['available'] = {key: tuple(files) for key, files in inventory.items()}
+        loaded = []
 
-            # which catalogs we are using
-            if identifier == 'hipgaia.hg123':
-                m['AM_cata'] = True
-                m['AM_astro'] = True
+        def load(identifier, whitespace=True):
+            files = inventory.get(identifier, ())
+            if len(files) != 1:
+                raise ValueError('Expected one ' + identifier + ' file in ' + m['PATH'])
+            filename = files[0]
+            loaded.append(filename)
+            frame = pd.read_csv(os.path.join(m['PATH'], filename),
+                                sep=r'\s+' if whitespace else ',',
+                                dtype={'ID': str, 'source_id': str}
+                                if identifier == 'hipgaia.hg123' else None)
+            frame.columns = frame.columns.astype(str).str.strip()
+            return frame
 
-                m['df_hg123'] = pd.read_csv(ff, sep=r'\s+')
+        gdr4_options = self.astrometry_iad_options.get('GDR4', {})
+        input_format = gdr4_options.get('input_format', 'auto')
+        if input_format not in ('auto', 'csv', 'abs'):
+            raise ValueError('GDR4 input_format must be auto, csv, or abs')
+        gdr4_identifier = ('gdr4.csv' if input_format == 'csv' or (
+            input_format == 'auto' and inventory.get('gdr4.csv')) else 'gdr4.abs')
 
-            # hipp iad
-            elif identifier == 'hip2.abs':
-                m['AM_hipp'] = True
-                m['df_hipp'] = pd.read_csv(ff, sep=r'\s+')
+        selection = self.astrometry_data
+        if selection is None:
+            has_gdr4 = bool(inventory.get(gdr4_identifier))
+            selection = {
+                'hipp2_iad': bool(inventory.get('hip2.abs')),
+                'gdr4_iad': has_gdr4,
+                'catalogues': self.GAIA_CATALOGUES if not has_gdr4 and inventory.get('gost.csv') else (),
+            }
+        if not (selection['hipp2_iad'] or selection['gdr4_iad'] or selection['catalogues']):
+            m['selection'] = dict(selection)
+            return ''
 
-            # gost iad
-            elif identifier == 'gost.csv':
-                m['AM_gost'] = True
-                m['df_gost'] = pd.read_csv(ff)
-                m['df_gost'].columns = m['df_gost'].columns.astype(str).str.strip()
-
-            elif identifier == 'hipgaia.astro':
-                pass
-
-            elif identifier == 'Image.rel1':
-                m['AM_relAst'] = True
-                m['df_rel'] = pd.read_csv(ff)
-                
-            elif identifier == 'Gaia_astro_placeholder':
-                m['AM_astro'] = True
-                m['df_astro'] = pd.read_csv(ff, sep=r'\s+')
+        # Normalize raw measurements before resolving references: unlike .abs
+        # residuals, centroid_pos_al needs a physical fit anchor, not a GDR4
+        # reduction solution. The CSV's origin always remains authoritative.
+        if selection['gdr4_iad']:
+            if gdr4_identifier == 'gdr4.csv':
+                files = inventory.get(gdr4_identifier, ())
+                if len(files) != 1:
+                    raise ValueError('Expected one gdr4.csv file in ' + m['PATH'])
+                filename = files[0]
+                reader_options = {key: value for key, value in gdr4_options.items()
+                                  if key != 'input_format'}
+                prepared = read_gaia_epoch_csv(os.path.join(m['PATH'], filename), reader_options)
+                loaded.append(filename)
+                m['gdr4_preparation'] = prepared
+                m['df_gdr4'] = prepared['data']
+                self.astrometry_iad_options['GDR4'] = dict(
+                    gdr4_options, observation_kind='along_scan_position',
+                    ra0=prepared['tangent_reference']['ra'],
+                    dec0=prepared['tangent_reference']['dec'], time_scale='tcb',
+                    epoch_origin=prepared['epoch_origin'])
             else:
-                print(f'File format not identified for {identifier}')
+                files = inventory.get(gdr4_identifier, ())
+                if len(files) == 1:
+                    sidecar = os.path.join(m['PATH'], files[0] + '.meta.json')
+                    if os.path.isfile(sidecar):
+                        preparation = read_gaia_iad_metadata(os.path.join(m['PATH'], files[0]))
+                        if not isinstance(preparation, dict):
+                            raise ValueError('GDR4 compatibility metadata must be a mapping')
+                        metadata_options = {key: preparation[key] for key in (
+                            'observation_kind', 'ra0', 'dec0', 'time_scale',
+                            'epoch_origin', 'display_binning') if key in preparation}
+                        for key, value in metadata_options.items():
+                            if key in gdr4_options and gdr4_options[key] != value:
+                                raise ValueError('GDR4 option conflicts with compatibility metadata: ' + key)
+                        self.astrometry_iad_options['GDR4'] = dict(metadata_options, **gdr4_options)
+                        m['gdr4_preparation'] = preparation
 
-            str2prt += f'\nReading data from {file}'
-        return str2prt
+        solutions = dict(self.astrometry_solutions)
+        def is_absolute(name):
+            return self.astrometry_iad_options.get(name, {}).get('observation_kind') == 'along_scan_position'
+
+        required = set()
+        required.update(selection['catalogues'])
+        required.update(name for name, key in (('HIPP2', 'hipp2_iad'), ('GDR4', 'gdr4_iad'))
+                        if selection[key] and not is_absolute(name))
+        anchor = self.astrometry_reference
+        if isinstance(anchor, str):
+            required.add(self._am_name(anchor))
+        elif anchor is not None and not isinstance(anchor, dict):
+            raise ValueError('astrometry_reference must be a solution name, mapping, or None')
+
+        absolute_requested = any(is_absolute(name) and selection[key]
+                                 for name, key in (('HIPP2', 'hipp2_iad'), ('GDR4', 'gdr4_iad')))
+        need_anchor = absolute_requested and anchor is None and not solutions
+        need_table = bool(selection['catalogues']) or bool(required - set(solutions)) or need_anchor
+        if need_table and inventory.get('hipgaia.hg123'):
+            m['df_hg123'] = load('hipgaia.hg123')
+            frame = m['df_hg123']
+            if 'catalog' in frame:
+                names = [self._am_name(name) for name in frame['catalog']]
+            elif len(frame) == 3:
+                names = ['HIPP2', 'GDR2', 'GDR3']
+            else:
+                raise ValueError('Catalogue tables with other than three legacy rows need a catalog column')
+            if len(set(names)) != len(names):
+                raise ValueError('Duplicate solution names in hipgaia.hg123')
+            m['catalog_rows'] = {name: index for index, name in enumerate(names)}
+            for name, row in zip(names, frame.to_dict('records')):
+                if name not in solutions:
+                    solutions[name] = row
+
+        m['selection'] = dict(selection)
+        m['cats'] = list(selection['catalogues'])
+        m['AM_hipp'] = selection['hipp2_iad']
+        m['AM_gdr4'] = selection['gdr4_iad']
+        m['AM_cata'] = m['AM_astro'] = m['AM_gost'] = bool(m['cats'])
+        m['use'] = bool(m['AM_hipp'] or m['AM_gdr4'] or m['AM_cata'])
+        if not m['use']:
+            return ''
+
+        required = set(m['cats'])
+        required.update(name for name, enabled in (('HIPP2', m['AM_hipp']), ('GDR4', m['AM_gdr4']))
+                        if enabled and not is_absolute(name))
+        if isinstance(anchor, str):
+            required.add(self._am_name(anchor))
+        if anchor is None and not required:
+            anchor = next((name for name in ('GDR4', 'GDR3', 'GDR2', 'HIPP2') if name in solutions), None)
+            if anchor is None:
+                raise ValueError('Absolute along-scan data require a physical astrometry_reference solution')
+            required.add(anchor)
+        for name in required:
+            if name not in solutions:
+                if name == 'GDR4':
+                    raise ValueError(
+                        'Missing GDR4 input metadata: set astrometry_iad_options["GDR4"] '
+                        'with observation_kind="along_scan_position", ra0 and dec0 for '
+                        'measured AL positions, or supply astrometry_solutions["GDR4"] '
+                        'for residual IAD')
+                raise ValueError('Missing reference solution for ' + name + '; supply astrometry_solutions')
+            solutions[name] = self._am_solution(name, solutions[name])
+        m['reference_solutions'] = {name: self._am_solution(name, solution)
+                                    for name, solution in solutions.items() if name in required}
+        if isinstance(anchor, dict):
+            m['fit_reference'] = self._am_solution('fit reference', anchor)
+        else:
+            if anchor is None:
+                anchor = next(name for name in ('GDR4', 'GDR3', 'GDR2', 'HIPP2') if name in required)
+            anchor = self._am_name(anchor)
+            m['fit_reference'] = dict(m['reference_solutions'][anchor])
+            m['fit_reference_name'] = anchor
+
+        for name, key, identifier in (('HIPP2', 'df_hipp', 'hip2.abs'), ('GDR4', 'df_gdr4', 'gdr4.abs')):
+            if (name == 'HIPP2' and m['AM_hipp']) or (name == 'GDR4' and m['AM_gdr4']):
+                if name != 'GDR4' or gdr4_identifier != 'gdr4.csv':
+                    m[key] = load(identifier)
+        if m['AM_gdr4'] and m.get('gdr4_preparation'):
+            self._validate_gaia_source(m['gdr4_preparation'], m['fit_reference'],
+                                       m['fit_reference_name'])
+            # Even a HIPP2 fit anchor can accompany Gaia metadata identifying
+            # the target. Check that identity without enabling its likelihood.
+            for name in ('GDR3', 'GDR4'):
+                if name in solutions:
+                    self._validate_gaia_source(m['gdr4_preparation'], solutions[name], name)
+        if m['AM_cata']:
+            missing = set(m['cats']) - set(m['catalog_rows'])
+            if missing:
+                raise ValueError('Missing catalogue measurements for ' + ', '.join(sorted(missing)))
+            m['df_gost'] = load('gost.csv', whitespace=False)
+        return ''.join('\nReading data from ' + filename for filename in loaded)
+
+    def export_gdr4_iad(self, path):
+        """Export prepared raw Gaia CCDs as .abs plus absolute-position metadata."""
+        preparation = self['AM'].get('gdr4_preparation')
+        if not preparation or 'data' not in preparation:
+            raise ValueError('Load a raw GDR4 CSV before exporting compatibility IAD')
+        return export_gaia_iad(preparation, path)
+
+    @staticmethod
+    def _validate_gaia_source(preparation, reference, reference_name=None):
+        source_id = preparation.get('source_id')
+        reference_id = reference.get('source_id')
+        # Gaia DR2 identifiers can differ from DR3/DR4; the archive identifier
+        # is comparable here only for a DR3/DR4 anchor or explicit source_id.
+        if (reference_id is None or pd.isna(reference_id)) and reference_name in ('GDR3', 'GDR4'):
+            reference_id = reference.get('ID')
+        if source_id is not None and reference_id is not None and not pd.isna(reference_id):
+            try:
+                reference_id = int(reference_id)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError('Invalid Gaia source_id in fit reference') from exc
+            if reference_id != int(source_id):
+                raise ValueError('Gaia CSV source_id ' + str(source_id)
+                                 + ' does not match the reference source_id '
+                                 + str(reference_id))
+
+    def _am_solution(self, name, solution):
+        if not isinstance(solution, dict):
+            raise ValueError('Reference solution for ' + name + ' must be a mapping')
+        result = dict(solution)
+        required = ('ref_epoch',) + self.ASTROMETRY_KEYS
+        try:
+            values = np.asarray([result[key] for key in required], dtype=float)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError('Reference solution for ' + name + ' requires numeric ' + ', '.join(required)) from exc
+        if not np.isfinite(values).all() or not -90 <= values[2] <= 90:
+            raise ValueError('Invalid reference solution for ' + name)
+        result.update(zip(required, values))
+        if 'radial_velocity' in result:
+            if result['radial_velocity'] is None or pd.isna(result['radial_velocity']):
+                result.pop('radial_velocity')
+            else:
+                try:
+                    result['radial_velocity'] = float(result['radial_velocity'])
+                except (TypeError, ValueError) as exc:
+                    raise ValueError('Invalid radial_velocity for ' + name) from exc
+                if not np.isfinite(result['radial_velocity']):
+                    raise ValueError('Invalid radial_velocity for ' + name)
+        return result
 
 
     def mk_PM(self):
@@ -205,60 +525,143 @@ class DataWrapper(object):
 
     def AM_set_data_constants(self):
         m = self['AM']
-        m['AM_cata'] = False
-        m['AM_hipp'] = False
-        m['AM_gost'] = False
-        m['AM_relAst'] = False
-
-        m['cats'] = ['GDR2', 'GDR3']  # GYX GDR2?
-
-        m['hipp_epoch'] = self.time_all_2jd(1991.25,
-                                            fmt='decimalyear')  # 2448348.75
-
-        m['AM_GDR1_ref_ep'] = 2457023.5  # self.time_all_2jd(2015, fmt='decimalyear')  # 2457023.5
-
-        m['AM_GDR2_ref_ep'] = 2457206  # self.time_all_2jd(2015.5, fmt='decimalyear')  # 2457206 hardcode?
+        for flag in ('AM_cata', 'AM_gost', 'AM_astro', 'AM_hipp', 'AM_gdr4', 'AM_relAst'):
+            m[flag] = False
+        for key in ('df_hg123', 'df_hipp', 'df_gdr4', 'df_gost', 'df_astro'):
+            m[key] = pd.DataFrame()
+        for key in ('available', 'selection', 'catalog_rows', 'reference_solutions',
+                    'iad_sources', 'catalog_sources', 'AM_coeffs', 'AM_GSV', 'masks', '_dead_raw'):
+            m[key] = {}
+        m['cats'] = []
+        m['fit_reference'] = None
+        m['gdr4_preparation'] = None
+        m['fit_reference_name'] = None
+        m['common_t'] = None
+        m['AM_iref_'] = None
+        m['AM_catalogs_'] = pd.DataFrame()
+        m['AM_inv_COV'] = np.empty((0, 5, 5))
+        m['AM_log_det_COV'] = np.empty(0)
+        for cat in self.GAIA_CATALOGUES:
+            m['mask_' + cat] = np.empty(0, dtype=bool)
+            m['dead_' + cat.lower()] = pd.DataFrame(columns=['start', 'end'])
+        m['projection_reference'] = None
+        m['hipp_epoch'] = 2448348.75
+        m['AM_GDR1_ref_ep'] = 2457023.5
+        m['AM_GDR2_ref_ep'] = 2457206
         m['gdr2_baseline'] = 2457532
-
-        m['AM_GDR3_ref_ep'] = 2457388.5  # self.time_all_2jd(2016, fmt='decimalyear')  # 2457388.5
+        m['AM_GDR3_ref_ep'] = 2457388.5
         m['gdr3_baseline'] = 2457902
-
-        m['dead_gdr2'] = pd.read_csv(get_support('deadtime/astrometric_gaps_gaiadr2_08252020.csv'), comment='#')
-        m['dead_gdr3'] = pd.read_csv(get_support('deadtime/astrometric_gaps_gaiaedr3_12232020.csv'), comment='#')
+        m['AM_GDR4_ref_ep'] = 2457936.875  # J2017.5, JD in TCB
+        m['gdr4_baseline'] = 2458869
 
 
     def astrometry_hg123(self):
         m = self['AM']
-        # delete DR1 data?
-        #m['df_hg123'] = m['df_hg123'].drop(1)
-        #m['df_hg123'] = m['df_hg123'].reset_index(drop=True)
-        data_hg123 = self['AM']['df_hg123']
-        columns_to_extract = ['ref_epoch', 'ra', 'dec', 'parallax', 'pmra', 'pmdec', 'radial_velocity']
-        AM_catalogs_ = data_hg123[columns_to_extract]
-
-        m['AM_iref_'] = -1
-        m['AM_catalogs_'] = AM_catalogs_
+        # Compatibility views for the existing generated model. Named reference
+        # metadata remains authoritative for independently selected inputs.
+        frame = m['df_hg123']
+        if not frame.empty:
+            columns = ['ref_epoch'] + list(self.ASTROMETRY_KEYS) + ['radial_velocity']
+            m['AM_catalogs_'] = frame.reindex(columns=columns).copy()
+            m['AM_iref_'] = m['catalog_rows'].get(m['fit_reference_name'])
 
 
     def astrometry_astro(self):
         m = self['AM']
-        df = self['AM']['df_hg123'][['ra','dec','parallax','pmra','pmdec']][-2:]
-
-        df['ra'] = (df['ra']-df['ra'].iloc[-1])*np.cos(df['dec'].iloc[-2]*np.pi/180)*3.6e6
-        df['dec'] = (df['dec']-df['dec'].iloc[-1])*3.6e6
-        df.rename(columns={'ra': 'dra', 'dec':'ddec'}, inplace=True)
-        
-        self['AM']['df_astro'] = df
-
-        if 'GDR2' not in m['cats']:
-            self['AM']['astro_gost'] = self['AM']['astro_gost'].drop(1)        
-        
+        indices = [m['catalog_rows'][cat] for cat in m['cats']]
+        frame = m['df_hg123'].iloc[indices][list(self.ASTROMETRY_KEYS)].astype(float).copy()
+        anchor = m['fit_reference']
+        # Retain the legacy two-catalogue tangent convention for existing runs.
+        # A lone catalogue uses the fit-reference declination.
+        dec = frame['dec'].iloc[0] if len(frame) > 1 else anchor['dec']
+        m['projection_reference'] = dict(anchor, tangent_dec=float(dec))
+        frame['ra'] = (frame['ra'] - anchor['ra']) * np.cos(np.deg2rad(dec)) * 3.6e6
+        frame['dec'] = (frame['dec'] - anchor['dec']) * 3.6e6
+        frame.rename(columns={'ra': 'dra', 'dec': 'ddec'}, inplace=True)
+        m['df_astro'] = frame.reset_index(drop=True)
+        for index, cat in enumerate(m['cats']):
+            row = m['df_hg123'].iloc[m['catalog_rows'][cat]]
+            m['catalog_sources'][cat] = {
+                'observed': m['df_astro'].iloc[index].to_numpy(dtype=float),
+                'solution': self._am_solution(cat, row.to_dict()),
+                'epoch': float(row['ref_epoch']),
+                'row': index,
+            }
+            m[f'AM_{cat}_ref_ep'] = float(row['ref_epoch'])
 
 
     def astrometry_hipp(self):
-        # assert df_iad_gost is correct
-        self['AM']['data_iad_gost'] = self['AM']['df_hipp']
-        pass
+        self._astrometry_iad('HIPP2', 'df_hipp')
+
+    def astrometry_gdr4_iad(self):
+        self._astrometry_iad('GDR4', 'df_gdr4')
+
+    def _astrometry_iad(self, name, key):
+        m = self['AM']
+        frame = m[key].copy()
+        missing = set(self.IAD_COLUMNS) - set(frame.columns)
+        if missing:
+            raise ValueError(name + ' IAD is missing columns: ' + ', '.join(sorted(missing)))
+        if frame.empty:
+            raise ValueError(name + ' IAD contains no observations')
+        try:
+            frame[list(self.IAD_COLUMNS)] = frame[list(self.IAD_COLUMNS)].astype(float)
+        except (ValueError, TypeError) as exc:
+            raise ValueError(name + ' IAD columns must be numeric') from exc
+        if not np.isfinite(frame[list(self.IAD_COLUMNS)].values).all():
+            raise ValueError(name + ' IAD must contain finite values')
+        if (frame['SRES'] <= 0).any():
+            raise ValueError(name + ' IAD SRES must be positive')
+        if 'EXCESS_NOISE' in frame:
+            try:
+                frame['EXCESS_NOISE'] = frame['EXCESS_NOISE'].astype(float)
+            except (ValueError, TypeError) as exc:
+                raise ValueError(name + ' IAD EXCESS_NOISE must be numeric') from exc
+            if not np.isfinite(frame['EXCESS_NOISE']).all() or (frame['EXCESS_NOISE'] < 0).any():
+                raise ValueError(name + ' IAD EXCESS_NOISE must be finite and nonnegative')
+        if not np.allclose(frame['CPSI']**2 + frame['SPSI']**2, 1, atol=1e-3, rtol=0):
+            raise ValueError(name + ' IAD CPSI/SPSI must be unit scan directions')
+        origins = frame['BJD'].values - 365.25 * frame['EPOCH'].values
+        # Legacy HIP files use rounded/calendar-year EPOCH values. Preserve the
+        # input convention, allowing their sub-day spread rather than rewriting it.
+        spread = float(np.ptp(origins))
+        if spread > 1.0:
+            raise ValueError(name + ' IAD EPOCH must be years consistent with BJD')
+        options = self.astrometry_iad_options.get(name, {})
+        kind = options.get('observation_kind', 'residual')
+        if kind not in ('residual', 'along_scan_position'):
+            raise ValueError('Unknown IAD observation_kind for ' + name)
+        if kind == 'along_scan_position':
+            try:
+                tangent = np.asarray([options['ra0'], options['dec0']], dtype=float)
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(name + ' along-scan positions require numeric ra0 and dec0') from exc
+            if not np.isfinite(tangent).all() or not -90 <= tangent[1] <= 90:
+                raise ValueError('Invalid along-scan tangent origin for ' + name)
+        reference = m['reference_solutions'].get(name) if kind == 'residual' else None
+        origin_metadata = dict(reference or {}, **options)
+        origin = float(origin_metadata.get('epoch_origin', np.median(origins)))
+        if not np.isfinite(origin) or np.max(np.abs(origins - origin)) > 1.0:
+            raise ValueError(name + ' IAD epoch_origin is inconsistent with BJD/EPOCH')
+        m[key] = frame.reset_index(drop=True)
+        m['iad_sources'][name] = {
+            'data': m[key],
+            'reduction_reference': dict(reference) if reference is not None else None,
+            'observation_kind': kind,
+            'tangent_reference': {'ra': options['ra0'], 'dec': options['dec0']} if kind == 'along_scan_position' else None,
+            'epoch_origin': origin,
+            'time_scale': options.get('time_scale', 'tcb'),
+            'epoch_origin_spread_days': spread,
+            'epoch_origin_inferred': 'epoch_origin' not in origin_metadata,
+            'scan_convention': 'CPSI_RA_SPSI_DEC',
+        }
+        if name == 'GDR4' and m.get('gdr4_preparation'):
+            preparation = m['gdr4_preparation']
+            source = m['iad_sources'][name]
+            source.update({field: preparation[field] for field in (
+                'raw', 'ccd_data', 'processing', 'source_id', 'input_format',
+                'input_filename', 'input_path', 'display_binning', 'time_scale')
+                if field in preparation})
 
 
     def astrometry_gost(self):
@@ -266,16 +669,11 @@ class DataWrapper(object):
 
         self.astrometry_gost_filter()
 
-        # GYX: check dead time of DR2 and DR3
         self.astrometry_validate_epochs()
-        #self.astrometry_gost_epochs_legacy()
 
         self.astrometry_gost_transform()
 
-        # GDRx to use
-        for gdr in self['AM']['cats']:
-            number = gdr[-1]
-            self.astrometry_gost_coef(number)
+        self.astrometry_gost_coef()
         
         self.astrometry_gost_gaia_sol_vec()
 
@@ -300,50 +698,46 @@ class DataWrapper(object):
                               }
             
             m['df_gost'] = m['df_gost'].rename(columns=column_mapping)
+        frame = m['df_gost']
+        required = ['BJD', 'psi', 'parf']
+        if not set(required).issubset(frame.columns):
+            raise ValueError('GOST requires BJD, psi and parf columns (or the original GOST headers)')
+        # Across-scan factors are not used by the along-scan catalogue model.
+        if 'parx' not in frame:
+            frame['parx'] = 0.0
+        try:
+            frame[required + ['parx']] = frame[required + ['parx']].astype(float)
+        except (ValueError, TypeError) as exc:
+            raise ValueError('GOST scan columns must be numeric') from exc
+        if frame.empty or not np.isfinite(frame[required + ['parx']].values).all():
+            raise ValueError('GOST requires finite observations')
 
     def astrometry_gost_filter(self):
         m = self['AM']
         a = m['df_gost']
-        filtered = a[a['BJD'] < m['gdr3_baseline']]
-        m['df_gost'] = filtered[['BJD', 'psi', 'parf', 'parx']]
+        end = max(m[f'{cat.lower()}_baseline'] for cat in m['cats'])
+        filtered = a[a['BJD'] < end]
+        if filtered.empty:
+            raise ValueError('No GOST epochs fall within the selected catalogue spans')
+        m['df_gost'] = filtered[['BJD', 'psi', 'parf', 'parx']].reset_index(drop=True).copy()
 
     def astrometry_validate_epochs(self):
         m = self['AM']
-        N_GOST = len(m['df_gost'])
-        gaia_offset = 1717.6256
-        DAY_PER_YEAR = 365.25
-        gaia_scale_factor = DAY_PER_YEAR / 1461
-        # Convert dead intervals for GDR2/3
-        m['dead_gdr2']['start'] = 2457023.75 + (m['dead_gdr2']['start'] - gaia_offset)*gaia_scale_factor
-        m['dead_gdr3']['start'] = 2457023.75 + (m['dead_gdr3']['start'] - gaia_offset)*gaia_scale_factor
-
-        m['dead_gdr2']['end']   = 2457023.75 + (m['dead_gdr2']['end'] - gaia_offset)*gaia_scale_factor
-        m['dead_gdr3']['end']   = 2457023.75 + (m['dead_gdr3']['end'] - gaia_offset)*gaia_scale_factor
-
-        # Create validity masks for GDR2 and GDR3
-
-        am_valid1 = np.ones(N_GOST, dtype=bool)
-        am_valid2 = np.ones(N_GOST, dtype=bool)
-        am_valid3 = np.ones(N_GOST, dtype=bool)
-
         time_iad_gost = m['df_gost'].BJD.values
-
-        for dead in m['dead_gdr2'].values:
-            am_valid2[np.logical_and(time_iad_gost >= dead[0], time_iad_gost <= dead[1])] = 0
-
-        for dead in m['dead_gdr3'].values:
-            am_valid3[np.logical_and(time_iad_gost >= dead[0], time_iad_gost <= dead[1])] = 0
-
-        mask_GDR2 = time_iad_gost < m['gdr2_baseline']
-        mask_GDR3 = time_iad_gost < m['gdr3_baseline']
-
-        mask_GDR2 &= am_valid2
-        mask_GDR3 &= am_valid3
-
-        m['mask_GDR2'] = mask_GDR2
-        m['mask_GDR3'] = mask_GDR3
-        
-        m['a1'], m['a2'], m['a3'], m['a4'], m['a5'] = [], [], [], [], []
+        gap_files = {'GDR2': 'astrometric_gaps_gaiadr2_08252020.csv',
+                     'GDR3': 'astrometric_gaps_gaiaedr3_12232020.csv'}
+        for cat in m['cats']:
+            if cat not in m['_dead_raw']:
+                m['_dead_raw'][cat] = pd.read_csv(get_support('deadtime/' + gap_files[cat]), comment='#')
+            dead = m['_dead_raw'][cat].copy()
+            for column in ('start', 'end'):
+                dead[column] = 2457023.75 + (dead[column] - 1717.6256) * (365.25 / 1461)
+            m['dead_' + cat.lower()] = dead
+            mask = time_iad_gost < m[f'{cat.lower()}_baseline']
+            for start, end in dead[['start', 'end']].to_numpy():
+                mask &= ~((time_iad_gost >= start) & (time_iad_gost <= end))
+            m['masks'][cat] = m['mask_' + cat] = mask
+            m['catalog_sources'][cat]['mask'] = mask
 
     def astrometry_gost_transform(self):
         m = self['AM']
@@ -370,7 +764,7 @@ class DataWrapper(object):
 
             m['a1'], m['a2'], m['a3'], m['a4'], m['a5'] = [], [], [], [], []
     
-    def astrometry_gost_coef(self, gdr):
+    def astrometry_gost_coef(self):
         m = self['AM']
         DAY_PER_YEAR = 365.25
         m['AM_coeffs'] = dict()
@@ -406,46 +800,81 @@ class DataWrapper(object):
                     coeffs['a4'],
                     coeffs['a5']
             ])
-
-            # Use pseudo-inverse for stability
+            if np.linalg.matrix_rank(XX_dr) < 5:
+                raise ValueError('Insufficient independent GOST scans for ' + cat)
             solution_vector = np.linalg.pinv(XX_dr)
             #solution_vector = np.linalg.inv(XX_dr.T@XX_dr).astype(float)@XX_dr.T
             m['AM_GSV'][cat] = solution_vector
+            m['catalog_sources'][cat]['GSV'] = solution_vector
 
 
     def astrometry_construct_covariance(self):
-        from numpy.linalg import inv, slogdet
         m = self['AM']
-        AM_COV = self._construct_cov(m['df_hg123'])
-        AM_inv_COV = []
-        AM_log_det_COV = []
-
-        for cov_matrix in AM_COV:
-            inv_cov_matrix = inv(cov_matrix)
-            sign, log_det_cov = slogdet(cov_matrix)
-            if sign <= 0:
-                raise ValueError("Covariance matrix for "+str(cat)+ "is not positive definite.")
-            AM_inv_COV.append(inv_cov_matrix)
-            AM_log_det_COV.append(log_det_cov)
-        m['AM_inv_COV'] = np.array(AM_inv_COV)
-        m['AM_log_det_COV'] = AM_log_det_COV
+        selected = m['df_hg123'].iloc[[m['catalog_rows'][cat] for cat in m['cats']]]
+        covariances = self._construct_cov(selected)
+        for cat, covariance in zip(m['cats'], covariances):
+            try:
+                np.linalg.cholesky(covariance)
+            except np.linalg.LinAlgError as exc:
+                raise ValueError('Covariance matrix for ' + cat + ' is not positive definite') from exc
+            m['catalog_sources'][cat].update(
+                covariance=covariance,
+                inv_covariance=np.linalg.inv(covariance),
+                log_det_covariance=float(np.linalg.slogdet(covariance)[1]))
+        # Preserve the existing [HIP, DR2, DR3] aliases for the legacy model path.
+        # Independent inputs use the named catalog_sources entries instead.
+        legacy = (m['catalog_rows'] == {'HIPP2': 0, 'GDR2': 1, 'GDR3': 2}
+                  and m['AM_hipp'] and m['cats'] == ['GDR2', 'GDR3'])
+        inverses = [m['catalog_sources'][cat]['inv_covariance'] for cat in m['cats']]
+        log_dets = [m['catalog_sources'][cat]['log_det_covariance'] for cat in m['cats']]
+        if legacy:
+            # HIP's catalogue covariance is optional reference metadata, not an
+            # input requirement for its IAD likelihood. Keep its old array slot.
+            hip_inverse, hip_log_det = np.full((5, 5), np.nan), np.nan
+            try:
+                hip_covariance = self._construct_cov(m['df_hg123'].iloc[:1])[0]
+                np.linalg.cholesky(hip_covariance)
+                hip_inverse = np.linalg.inv(hip_covariance)
+                hip_log_det = float(np.linalg.slogdet(hip_covariance)[1])
+            except (ValueError, np.linalg.LinAlgError):
+                pass
+            inverses.insert(0, hip_inverse)
+            log_dets.insert(0, hip_log_det)
+        m['AM_inv_COV'] = np.asarray(inverses)
+        m['AM_log_det_COV'] = np.asarray(log_dets)
+        for index, cat in enumerate(m['cats'], start=int(legacy)):
+            m['catalog_sources'][cat]['cov_idx'] = index
 
 
     def _construct_cov(self, catalog_data):
         keys = ['ra', 'dec', 'parallax', 'pmra', 'pmdec']
+        required = [key + '_error' for key in keys]
+        required += [keys[i] + '_' + keys[j] + '_cov'
+                     for i in range(5) for j in range(i + 1, 5)]
+        missing = set(required) - set(catalog_data.columns)
+        if missing:
+            raise ValueError('Catalogue covariance is missing columns: ' + ', '.join(sorted(missing)))
+        try:
+            catalog_data = catalog_data[required].astype(float)
+        except (ValueError, TypeError) as exc:
+            raise ValueError('Catalogue uncertainties and covariances must be numeric') from exc
         num_entries = len(catalog_data)
         cov_matrices = np.zeros((num_entries, 5, 5), dtype=float)
 
-        for idx, row in catalog_data.iterrows():
+        for idx, (_, row) in enumerate(catalog_data.iterrows()):
             cov_matrix = np.zeros((5, 5), dtype=float)
             for i, key_i in enumerate(keys):
                 error_key = f'{key_i}_error'
+                if not np.isfinite(row[error_key]) or row[error_key] <= 0:
+                    raise ValueError('Catalogue uncertainty ' + error_key + ' must be finite and positive')
                 cov_matrix[i, i] = row[error_key] ** 2
                 for j in range(i + 1, 5):
                     key_j = keys[j]
                     cov_key = f'{key_i}_{key_j}_cov'
                     cov_value = row[cov_key]
                     cov_matrix[i, j] = cov_matrix[j, i] = cov_value
+            if not np.isfinite(cov_matrix).all() or (np.diag(cov_matrix) <= 0).any():
+                raise ValueError('Catalogue covariance requires finite values and positive errors')
             cov_matrices[idx] = cov_matrix
 
         return cov_matrices        
@@ -828,7 +1257,6 @@ def create_directory_structure(name, base_path='', k=0, first=True):
                         'samples/posteriors',
                         'samples/likelihoods',
                         'samples/chains',
-                        'temp/models',
                         'restore/backends',
                         'tables',
                         ]
@@ -837,6 +1265,7 @@ def create_directory_structure(name, base_path='', k=0, first=True):
     os.makedirs(dr, exist_ok=True)
     for subdirectory in subdirectories:
         os.makedirs(os.path.join(dr, subdirectory), exist_ok=True)
+    get_run_temp_directory(dr)
 
     return dr
 
