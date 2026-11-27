@@ -1,5 +1,5 @@
 import numpy as np
-from .units import AU_METRES, GRAVITATIONAL_CONSTANT, SOLAR_MASS_KG, SECONDS_PER_DAY
+from .globals import AU_METRES, GRAVITATIONAL_CONSTANT, SOLAR_MASS_KG, SECONDS_PER_DAY
 
 def find_confidence_intervals(sigma):
     from scipy.stats import norm

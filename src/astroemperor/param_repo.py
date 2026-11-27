@@ -15,6 +15,65 @@ from copy import deepcopy
 import numpy as np
 
 
+SUBSCRIPT_NUMBERS = ['', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉']
+
+
+def format_mixture_prior(mixture, digits=3):
+    means = list(np.round(mixture.means, digits))
+    sigmas = list(np.round(mixture.sigmas, digits))
+    count = SUBSCRIPT_NUMBERS[mixture.n_components]
+    return f'𝛴{count}~𝓝 ({means}, {sigmas})'
+
+
+def format_mixture_posterior(mixture, digits=3):
+    if mixture.n_components < 1:
+        return None
+    mean = np.round(mixture.mixture_mean, digits)
+    sigma = np.round(mixture.mixture_sigma, digits)
+    if mixture.n_components == 1:
+        return f'~𝓝 ({mean}, {sigma})'
+    count = SUBSCRIPT_NUMBERS[mixture.n_components]
+    return f'𝛴{count}~~𝓝 ({mean}, {sigma})'
+
+
+class ParameterLayout:
+    """Restore fixed values along the last axis of a parameter vector or batch."""
+
+    def __init__(self, fixed):
+        self.fixed = np.asarray(fixed, dtype=object)
+        if self.fixed.ndim != 1:
+            raise ValueError('Fixed parameters must be a one-dimensional sequence')
+        self.free_mask = self.fixed == None
+        self.free_indices = np.flatnonzero(self.free_mask)
+        self.fixed_indices = np.flatnonzero(~self.free_mask)
+        self.fixed_values = self.fixed[~self.free_mask].astype(float)
+        self.nfree = len(self.free_indices)
+        self.nfull = len(self.fixed)
+
+    def expand(self, theta, allow_full=True, dtype=float):
+        """Accept free parameters, optionally also accepting an already full vector.
+
+        Empty batches retain their parameter axis. Already full inputs are
+        returned as arrays without replacing their fixed entries, matching the
+        model evaluators' existing full-vector contract. ``dtype=None`` retains
+        the input dtype for scalar paths that historically used ``np.insert``.
+        """
+        theta = np.asarray(theta, dtype=dtype)
+        if theta.ndim not in (1, 2):
+            raise ValueError('Expected (ndim,) or (npoints, ndim) parameters')
+        if allow_full and theta.shape[-1] == self.nfull:
+            return theta
+        if theta.shape[-1] != self.nfree:
+            raise ValueError(f'Expected {self.nfree} free parameters')
+        if self.nfree == self.nfull:
+            return theta
+        full = np.empty(theta.shape[:-1] + (self.nfull,), dtype=theta.dtype)
+        full[..., self.free_mask] = theta
+        fixed_values = self.fixed_values if dtype is not None else self.fixed[~self.free_mask]
+        full[..., ~self.free_mask] = fixed_values
+        return full
+
+
 VELOCITY_UNIT = r'($\frac{m}{s}$)'
 DAYS_UNIT = '(Days)'
 RADIANS_UNIT = '(rad)'

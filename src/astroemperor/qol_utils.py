@@ -12,9 +12,9 @@ from sklearn.mixture import GaussianMixture
 from contextlib import contextmanager
 from tabulate import tabulate
 from .globals import _OS_ROOT, terminal_width
-from .gaia_iad import export_gaia_iad, read_gaia_epoch_csv, read_gaia_iad_metadata
-from .astrometry_geometry import validate_tangent_origin
-from .units import DAYS_PER_YEAR, MAS_PER_DEG
+from .astrometry.gaia_iad import export_gaia_iad, read_gaia_epoch_csv, read_gaia_iad_metadata
+from .astrometry.astrometry_geometry import validate_tangent_origin
+from .globals import DAYS_PER_YEAR, MAS_PER_DEG
 
 
 def get_support(path):

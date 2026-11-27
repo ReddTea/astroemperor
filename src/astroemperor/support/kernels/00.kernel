@@ -1,6 +1,6 @@
 # START celerite2 GP, 00.kernel
 
-from astroemperor.parameter_layout import ParameterLayout
+from astroemperor.param_repo import ParameterLayout
 _gp_parameter_layout = ParameterLayout(mod_fixed_)
 
 {0}

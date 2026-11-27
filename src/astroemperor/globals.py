@@ -1,111 +1,67 @@
-# @auto-fold regex /^\s*if/ /^\s*else/ /^\s*def/
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
+"""Platform information and quiet terminal/environment detection."""
 
-import sys, os
+import os
+import sys
 import platform
 import multiprocessing
 
-_PLATFORM_SYSTEM = platform.system()  # PROBABLY BEST, should bench
+import numpy as np
+
+
+def terminal_width(default=80):
+    try:
+        return os.get_terminal_size().columns
+    except OSError:
+        try:
+            import pandas as pd
+            return pd.get_option('display.width')
+        except (ImportError, KeyError, ValueError):
+            return default
+
+
+def shell_environment(shell=None):
+    if shell is None:
+        try:
+            shell = get_ipython()
+        except NameError:
+            return 'python-terminal'
+    if shell is None:
+        return 'python-terminal'
+    shell_type = type(shell)
+    if shell_type.__name__ == 'ZMQInteractiveShell':
+        return 'jupyter-notebook'
+    if shell_type.__name__ == 'TerminalInteractiveShell':
+        return 'ipython-terminal'
+    if shell_type.__module__ == 'google.colab._shell':
+        return 'google-colab'
+    return 'python-terminal'
+
+
+_PLATFORM_SYSTEM = platform.system()
 _SYS_PLATFORM = sys.platform
 _OS_NAME = os.name
 _CORES = multiprocessing.cpu_count()
-_OS_ROOT = os.path.dirname(__file__)  # where im now
-
-# TERMINAL WIDTH
-try:
-    _TERMINAL_WIDTH = os.get_terminal_size().columns
-except:
-    print('I couldnt grab the terminal size. Trying with pandas...')
-    try:
-        import pandas
-        _TERMINAL_WIDTH = pandas.get_option('display.width')
-        print('Terminal size with pandas successful!')
-    except:
-        print('Failed to grab the terminal size with pandas :(')
-
-# SHELL ENV
-try:
-    shl = get_ipython().__class__.__name__
-    if shl == 'ZMQInteractiveShell':
-        _SHELL_ENV = 'jupyter-notebook'
-    elif shl == 'TerminalInteractiveShell':
-        _SHELL_ENV = 'ipython-terminal'
-    elif get_ipython().__class__.__module__ == 'google.colab._shell':
-        _SHELL_ENV = 'google-colab'
-        
-except NameError:
-    _SHELL_ENV = 'python-terminal'
+_OS_ROOT = os.path.dirname(__file__)
+_TERMINAL_WIDTH = terminal_width()
+_SHELL_ENV = shell_environment()
 
 
-"""
-ΑΒΓΔΕΖ
-ΗΘϴΙΚΛ
-M ΝΞΟΠ
-ΡΣ ΤΥΦ
-ΧΨΩ
+DAYS_PER_YEAR = 365.25
+SECONDS_PER_DAY = 86400.0
+NANOSECONDS_PER_DAY = 86_400_000_000_000
+AU_METRES = 149597870700.0
+GRAVITATIONAL_CONSTANT = 6.67430e-11
+SOLAR_MASS_KG = 1.98847e30
+JUPITER_MASS_KG = 1.89813e27
+PC_PER_KPC = 1e3
 
-αβγδεζ
-ηθ ικλ
-µμνξοπ
-ρςστυφ
-χψωϳ
+MAS_PER_DEG = 3.6e6
+MAS_PER_DEG_LONG = np.longdouble(MAS_PER_DEG)
+MAS_PER_RAD = np.rad2deg(1.0) * MAS_PER_DEG
+AUYR_KMS = AU_METRES / 1000.0 / (DAYS_PER_YEAR * SECONDS_PER_DAY)
+LOG_2PI = np.log(2.0 * np.pi)
 
-μ µ 𝛍 𝜇 𝝁 𝝻
-⁰	¹	²	⁴	⁵	⁶	⁷	⁸	⁹	⁺	⁻	⁼	⁽	⁾	ⁿ   ⁱ
-₀	₁	₂	₃	₄	₅	₆	₇	₈	₉	₊	₋	₌	₍	₎
-ₐ	ₑ	ₒ	ₓ	ₔ	ₕ	ₖ	ₗ	ₘ	ₙ	ₚ	ₛ	ₜ
-
-ᵃ ᵇ ᶜ ᵈ ᵉ ᶠ ᵍ ʰ ⁱ ʲ ᵏ ˡ ᵐ ⁿ ᵒ ᵖ ʳ ˢ ᵗ ᵘ ᵛ ʷ ˣ ʸ ᶻ 
-ᴬ ᴮ ᴰ ᴱ ᴳ ᴴ ᴵ ᴶ ᴷ ᴸ ᴹ ᴺ ᴼ ᴾ ᴿ ᵀ ᵁ ⱽ ᵂ
-ₐ ₑ ₕ ᵢ ⱼ ₖ ₗ ₘ ₙ ₒ ₚ ᵣ ₛ ₜ ᵤ ᵥ ₓ
-ᵅ ᵝ ᵞ ᵟ ᵋ ᶿ ᶥ ᶲ ᵠ ᵡ ᵦ ᵧ ᵨ ᵩ ᵪ
-
-ₛᵢₙ
-ₖₒₛ
-⁽¹⁾
-
-ᵣₒₜ
-ᵣₑₐₗ
-ₘ₃₂
-ₛₕₒ
-
-ₘᵢₙ
-ₘₐₓ
-
-
-½ ¼ ¾
-⅐ ⅑ ⅒ ⅓ ⅔ ⅕ ⅖ ⅗ ⅘ ⅙ ⅚ ⅛ ⅜ ⅝ ⅞ ⅟ ↉
-
-∀	∁	∂	∃	∄	∅	∆	∇	∈	∉	∊	∋	∌	∍	∎	∏
-∐	∑	−	∓	∔	∕	∖	∗	∘	∙	√	∛	∜	∝	∞	∟
-∠	∡	∢	∣	∤	∥	∦	∧	∨	∩	∪	∫	∬	∭	∮	∯
-∰	∱	∲	∳	∴	∵	∶	∷	∸	∹	∺	∻	∼	∽	∾	∿
-≀	≁	≂	≃	≄	≅	≆	≇	≈	≉	≊	≋	≌	≍	≎	≏
-≐	≑	≒	≓	≔	≕	≖	≗	≘	≙	≚	≛	≜	≝	≞	≟
-≠	≡	≢	≣	≤	≥	≦	≧	≨	≩	≪	≫	≬	≭	≮	≯
-≰	≱	≲	≳	≴	≵	≶	≷	≸	≹	≺	≻	≼	≽	≾	≿
-⊀	⊁	⊂	⊃	⊄	⊅	⊆	⊇	⊈	⊉	⊊	⊋	⊌	⊍	⊎	⊏
-⊐	⊑	⊒	⊓	⊔	⊕	⊖	⊗	⊘	⊙	⊚	⊛	⊜	⊝	⊞	⊟
-⊠	⊡	⊢	⊣	⊤	⊥	⊦	⊧	⊨	⊩	⊪	⊫	⊬	⊭	⊮	⊯
-⊰	⊱	⊲	⊳	⊴	⊵	⊶	⊷	⊸	⊹	⊺	⊻	⊼	⊽	⊾	⊿
-⋀	⋁	⋂	⋃	⋄	⋅	⋆	⋇	⋈	⋉	⋊	⋋	⋌	⋍	⋎	⋏
-⋐	⋑	⋒	⋓	⋔	⋕	⋖	⋗	⋘	⋙	⋚	⋛	⋜	⋝	⋞	⋟
-⋠	⋡	⋢	⋣	⋤	⋥	⋦	⋧	⋨	⋩	⋪	⋫	⋬	⋭	⋮	⋯
-⋰	⋱	⋲	⋳	⋴	⋵	⋶	⋷	⋸	⋹	⋺	⋻	⋼	⋽	⋾	⋿
-
-
-𝒜𝒞𝒟𝒢𝒥𝒦𝒩𝒪𝒫𝒬𝒮𝒯𝒰𝒱𝒲𝒳𝒴𝒵
-𝒶𝒷𝒸𝒹𝒻𝒽𝒾𝒿𝓀𝓁𝓂𝓃𝓅𝓆𝓇𝓈𝓉𝓊𝓋𝓌𝓍𝓎𝓏
-𝓐𝓑𝓒𝓓𝓔𝓕𝓖𝓗𝓘𝓙𝓚𝓛𝓜𝓝𝓞𝓟𝓠𝓡𝓢𝓣𝓤𝓥𝓦𝓧𝓨𝓩
-𝓪𝓫𝓬𝓭𝓮𝓯𝓰𝓱𝓲𝓳𝓴𝓵𝓶𝓷𝓸𝓹𝓺𝓻𝓼𝓽𝓾𝓿𝔀𝔁𝔂𝔃
-𝔄𝔅𝔇𝔈𝔉𝔊𝔍𝔎𝔏𝔐𝔑𝔒𝔓𝔔𝔖𝔗𝔘𝔙𝔚𝔛𝔜
-𝔞𝔟𝔠𝔡𝔢𝔣𝔤𝔥𝔦𝔧𝔨𝔩𝔪𝔫𝔬𝔭𝔮𝔯𝔰𝔱𝔲𝔳𝔴𝔵𝔶𝔷
-
-𝔸	𝔹		𝔻	𝔼	𝔽	𝔾	
-𝕀	𝕁	𝕂	𝕃	𝕄		𝕆				𝕊	𝕋	𝕌	𝕍	𝕎	𝕏
-𝕐		𝕒	𝕓	𝕔	𝕕	𝕖	𝕗	𝕘	𝕙	𝕚	𝕛	𝕜	𝕝	𝕞	𝕟
-𝕠	𝕡	𝕢	𝕣	𝕤	𝕥	𝕦	𝕧	𝕨	𝕩	𝕪	𝕫	𝕬	𝕭	𝕮	𝕯
-𝕰	𝕱	𝕲	𝕳	𝕴	𝕵	𝕶	𝕷	𝕸	𝕹	𝕺	𝕻	𝕼	𝕽	𝕾	𝕿
-𝖀	𝖁	𝖂	𝖃	𝖄	𝖅
-"""
+# These rounded conversions are part of the existing legacy model convention.
+LEGACY_PC_TO_AU = 206265
+LEGACY_MAS_PER_RAD = 206265e3
+LEGACY_AUYR_KMS = 4.74047

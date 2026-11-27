@@ -1,7 +1,7 @@
 # ASTROMETRY DATA HANDLING
 
 # Retain the legacy rounded conversions and extended-precision angle scaling.
-from astroemperor.units import (
+from astroemperor.globals import (
     DAYS_PER_YEAR as DAY_PER_YEAR, LEGACY_AUYR_KMS as AUYR2KMS,
     LEGACY_PC_TO_AU as PC2AU, LOG_2PI, MAS_PER_DEG_LONG as MAS_PER_DEG,
     PC_PER_KPC,

@@ -1,6 +1,6 @@
-from astroemperor.astrometry_geometry import tangent_plane as _tangent_plane
-from astroemperor.parameter_layout import ParameterLayout
-from astroemperor.units import LEGACY_MAS_PER_RAD
+from astroemperor.astrometry.astrometry_geometry import tangent_plane as _tangent_plane
+from astroemperor.param_repo import ParameterLayout
+from astroemperor.globals import LEGACY_MAS_PER_RAD
 
 _am_parameter_layout = ParameterLayout(mod_fixed_)
 
