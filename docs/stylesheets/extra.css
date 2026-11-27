@@ -1,0 +1,11 @@
+/* Keep wide display equations inside the page on small screens. */
+.md-typeset .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25em 0;
+}
+
+.md-typeset .katex-display > .katex {
+  width: max-content;
+  min-width: 100%;
+}
