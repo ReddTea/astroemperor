@@ -1,13 +1,12 @@
 # ASTROMETRY DATA HANDLING
 
-# CONSTANTS
-LOG_2PI      = np.log(2*np.pi)
-MAS_PER_DEG  = np.longdouble(3.6e6)   # 1 deg = 3.6e6 mas
-DEG2MAS = np.longdouble(3.6e6)
-PC_PER_KPC   = 1e3
-DAY_PER_YEAR = 365.25
-PC2AU        = 206265
-AUYR2KMS     = 4.74047
+# Retain the legacy rounded conversions and extended-precision angle scaling.
+from astroemperor.units import (
+    DAYS_PER_YEAR as DAY_PER_YEAR, LEGACY_AUYR_KMS as AUYR2KMS,
+    LEGACY_PC_TO_AU as PC2AU, LOG_2PI, MAS_PER_DEG_LONG as MAS_PER_DEG,
+    PC_PER_KPC,
+)
+DEG2MAS = MAS_PER_DEG
 
 
 def mas2deg(x):

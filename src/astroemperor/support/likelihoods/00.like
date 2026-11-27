@@ -1,7 +1,7 @@
-likelihood_constant = - 0.5 * np.log(2*np.pi) * ndat
+from astroemperor.likelihoods import gaussian_rv_log_density
+
+likelihood_constant = -0.5 * np.log(2 * np.pi) * ndat
 
 def my_likelihood(theta):
     model, err2 = my_model(theta)
-    return -0.5 * (np.sum((Y_ - model) ** 2 / err2 + np.log(err2))) + likelihood_constant
-    
-
+    return gaussian_rv_log_density(Y_, model, err2, normalization_count=ndat)

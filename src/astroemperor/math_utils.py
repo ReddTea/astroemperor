@@ -1,4 +1,5 @@
 import numpy as np
+from .units import AU_METRES, GRAVITATIONAL_CONSTANT, SOLAR_MASS_KG, SECONDS_PER_DAY
 
 def find_confidence_intervals(sigma):
     from scipy.stats import norm
@@ -30,10 +31,6 @@ def adelinearize(s, c):
 
 def cps(pers, amps, eccs, starmass, dM=None):
     #sma, minmass = np.zeros(kplanets), np.zeros(kplanets)
-    G = 6.6743e-11          # m3 / (kg * s2)
-    M_sun = 1.98847e30      # kg
-    AU  = 1.495978707e11    # m
-    day_to_sec = 86400.0    # s
     Kconst = 28.4329        # canonical constant, m/s
 
     # Vectorise inputs
@@ -51,9 +48,9 @@ def cps(pers, amps, eccs, starmass, dM=None):
         M = starmass
 
     # Semi-major axis (Kepler's 3rd; ignore m_p):
-    P = P_d * day_to_sec
-    a_m = (G * (M * M_sun) * P**2 / (4.0 * np.pi**2))**(1.0/3.0)  # metres
-    sma = a_m / AU  # AU
+    P = P_d * SECONDS_PER_DAY
+    a_m = (GRAVITATIONAL_CONSTANT * (M * SOLAR_MASS_KG) * P**2 / (4.0 * np.pi**2))**(1.0/3.0)  # metres
+    sma = a_m / AU_METRES  # AU
 
     # Minimum mass in M_Jup using the "a" form:
     # K = 28.4329 m/s * (mpsini/M_Jup) * (a/AU)^(-1/2) * (M/M_sun)^(-1/2) * (1-e^2)^(-1/2)
@@ -101,20 +98,7 @@ def hdi_of_chain(chain, cred_mass=0.9):
     hdi = np.zeros((dimensions, 2))
 
     for dim in range(dimensions):
-        sorted_samples = np.sort(chain[:, dim])
-        n_samples = len(sorted_samples)
-        interval_idx_inc = int(np.floor(cred_mass * n_samples))
-        n_intervals = n_samples - interval_idx_inc
-        
-        intervals_width = sorted_samples[interval_idx_inc:] - sorted_samples[:n_intervals]
-        
-        min_idx = np.argmin(intervals_width)
-        
-        hdi_min = sorted_samples[min_idx]
-        hdi_max = sorted_samples[min_idx + interval_idx_inc]
-        
-        hdi[dim, 0] = hdi_min
-        hdi[dim, 1] = hdi_max
+        hdi[dim] = hdi_of_samples(chain[:, dim], cred_mass)
 
     return hdi
 

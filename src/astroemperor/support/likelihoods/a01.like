@@ -1,8 +1,10 @@
+from astroemperor.likelihoods import gaussian_rv_log_density
+
 # Astrometry
 
 def my_likelihood_RV(theta):
     model, err2 = my_model(theta)
-    return -0.5 * (np.sum((Y_ - model) ** 2 / err2 + np.log(err2))) - 0.5 * np.log(2*np.pi) * ndat
+    return gaussian_rv_log_density(Y_, model, err2, normalization_count=ndat)
 
 
 def my_likelihood(theta):
@@ -10,6 +12,6 @@ def my_likelihood(theta):
 
     ll2 = 0
     return ll1 + ll2
-    
-    
+
+
 

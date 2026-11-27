@@ -1,13 +1,15 @@
 # START celerite2 GP, 00.kernel
 
+from astroemperor.parameter_layout import ParameterLayout
+_gp_parameter_layout = ParameterLayout(mod_fixed_)
+
 {0}
 gp_ = celerite2.GaussianProcess(kernel, mean=Y_)
 gp_.compute(X_, yerr=YERR_)
 
 def _compute_gp(theta):
-    if len(theta) != len(mod_fixed_):
-        for a in A_:
-            theta = np.insert(theta, a, mod_fixed_[a])
+    if _gp_parameter_layout.nfull:
+        theta = _gp_parameter_layout.expand(theta, dtype=None)
 
     model, err2 = my_model_support(theta)
     gp_.mean = model

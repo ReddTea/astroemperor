@@ -11,8 +11,10 @@ from termcolor import colored
 from sklearn.mixture import GaussianMixture
 from contextlib import contextmanager
 from tabulate import tabulate
-from .globals import _OS_ROOT
+from .globals import _OS_ROOT, terminal_width
 from .gaia_iad import export_gaia_iad, read_gaia_epoch_csv, read_gaia_iad_metadata
+from .astrometry_geometry import validate_tangent_origin
+from .units import DAYS_PER_YEAR, MAS_PER_DEG
 
 
 def get_support(path):
@@ -29,10 +31,10 @@ def get_run_temp_directory(location):
     return directory
 
 
-def load_generated_module(filename):
+def load_generated_module(filename, prefix='_astroemperor_generated_'):
     """Load generated source by path without changing sys.path or writing pyc files."""
     filename = str(Path(filename).resolve())
-    name = '_astroemperor_generated_' + sha256(filename.encode()).hexdigest()[:20]
+    name = prefix + sha256(filename.encode()).hexdigest()[:20]
     spec = spec_from_file_location(name, filename)
     module = module_from_spec(spec)
     previous = sys.modules.get(name)
@@ -87,13 +89,8 @@ class DataWrapper(object):
             # Raw Gaia CSV supplies its own observation kind and tangent point.
             # Leave an omitted kind unset until the selected input is known.
             if kind == 'along_scan_position' and (name != 'GDR4' or 'ra0' in options or 'dec0' in options):
-                try:
-                    origin = np.asarray([options['ra0'], options['dec0']], dtype=float)
-                except (KeyError, TypeError, ValueError) as exc:
-                    raise ValueError(name + ' along-scan positions require numeric ra0 and dec0') from exc
-                if not np.isfinite(origin).all() or not -90 <= origin[1] <= 90:
-                    raise ValueError('Invalid along-scan tangent origin for ' + name)
-                options.update(ra0=float(origin[0]), dec0=float(origin[1]))
+                ra, dec = self._iad_tangent_origin(name, options)
+                options.update(ra0=ra, dec0=dec)
             self.astrometry_iad_options[name] = options
         if astrometry_solutions is not None and not isinstance(astrometry_solutions, dict):
             raise ValueError('astrometry_solutions must be a mapping of named solutions')
@@ -291,26 +288,44 @@ class DataWrapper(object):
 
     def AM_load_files(self):
         m = self['AM']
+        inventory = self._am_file_inventory()
+        loaded = []
+        selection, identifier, options = self._select_am_inputs(inventory)
+        if not (selection['hipp2_iad'] or selection['gdr4_iad'] or selection['catalogues']):
+            m['selection'] = dict(selection)
+            return ''
+        self._prepare_gdr4_input(inventory, loaded, selection, identifier, options)
+        solutions, anchor, required = self._am_reference_inputs(inventory, loaded, selection)
+        self._configure_am_references(selection, solutions, anchor, required)
+        self._load_am_measurements(inventory, loaded, identifier, solutions)
+        return ''.join('\nReading data from ' + filename for filename in loaded)
+
+    def _am_file_inventory(self):
+        m = self['AM']
         inventory = {}
         for file in m['filenames']:
             identifier = file.split('_')[-1]
             inventory.setdefault(identifier, []).append(file)
         m['available'] = {key: tuple(files) for key, files in inventory.items()}
-        loaded = []
+        return inventory
 
-        def load(identifier, whitespace=True):
-            files = inventory.get(identifier, ())
-            if len(files) != 1:
-                raise ValueError('Expected one ' + identifier + ' file in ' + m['PATH'])
-            filename = files[0]
-            loaded.append(filename)
-            frame = pd.read_csv(os.path.join(m['PATH'], filename),
-                                sep=r'\s+' if whitespace else ',',
-                                dtype={'ID': str, 'source_id': str}
-                                if identifier == 'hipgaia.hg123' else None)
-            frame.columns = frame.columns.astype(str).str.strip()
-            return frame
 
+    def _load_am_table(self, inventory, loaded, identifier, whitespace=True):
+        m = self['AM']
+        files = inventory.get(identifier, ())
+        if len(files) != 1:
+            raise ValueError('Expected one ' + identifier + ' file in ' + m['PATH'])
+        filename = files[0]
+        loaded.append(filename)
+        frame = pd.read_csv(os.path.join(m['PATH'], filename),
+                            sep=r'\s+' if whitespace else ',',
+                            dtype={'ID': str, 'source_id': str}
+                            if identifier == 'hipgaia.hg123' else None)
+        frame.columns = frame.columns.astype(str).str.strip()
+        return frame
+
+
+    def _select_am_inputs(self, inventory):
         gdr4_options = self.astrometry_iad_options.get('GDR4', {})
         input_format = gdr4_options.get('input_format', 'auto')
         if input_format not in ('auto', 'csv', 'abs'):
@@ -326,10 +341,11 @@ class DataWrapper(object):
                 'gdr4_iad': has_gdr4,
                 'catalogues': self.GAIA_CATALOGUES if not has_gdr4 and inventory.get('gost.csv') else (),
             }
-        if not (selection['hipp2_iad'] or selection['gdr4_iad'] or selection['catalogues']):
-            m['selection'] = dict(selection)
-            return ''
+        return selection, gdr4_identifier, gdr4_options
 
+
+    def _prepare_gdr4_input(self, inventory, loaded, selection, gdr4_identifier, gdr4_options):
+        m = self['AM']
         # Normalize raw measurements before resolving references: unlike .abs
         # residuals, centroid_pos_al needs a physical fit anchor, not a GDR4
         # reduction solution. The CSV's origin always remains authoritative.
@@ -367,26 +383,30 @@ class DataWrapper(object):
                         self.astrometry_iad_options['GDR4'] = dict(metadata_options, **gdr4_options)
                         m['gdr4_preparation'] = preparation
 
-        solutions = dict(self.astrometry_solutions)
-        def is_absolute(name):
-            return self.astrometry_iad_options.get(name, {}).get('observation_kind') == 'along_scan_position'
 
+    def _is_absolute_iad(self, name):
+        return self.astrometry_iad_options.get(name, {}).get('observation_kind') == 'along_scan_position'
+
+
+    def _am_reference_inputs(self, inventory, loaded, selection):
+        m = self['AM']
+        solutions = dict(self.astrometry_solutions)
         required = set()
         required.update(selection['catalogues'])
         required.update(name for name, key in (('HIPP2', 'hipp2_iad'), ('GDR4', 'gdr4_iad'))
-                        if selection[key] and not is_absolute(name))
+                        if selection[key] and not self._is_absolute_iad(name))
         anchor = self.astrometry_reference
         if isinstance(anchor, str):
             required.add(self._am_name(anchor))
         elif anchor is not None and not isinstance(anchor, dict):
             raise ValueError('astrometry_reference must be a solution name, mapping, or None')
 
-        absolute_requested = any(is_absolute(name) and selection[key]
+        absolute_requested = any(self._is_absolute_iad(name) and selection[key]
                                  for name, key in (('HIPP2', 'hipp2_iad'), ('GDR4', 'gdr4_iad')))
         need_anchor = absolute_requested and anchor is None and not solutions
         need_table = bool(selection['catalogues']) or bool(required - set(solutions)) or need_anchor
         if need_table and inventory.get('hipgaia.hg123'):
-            m['df_hg123'] = load('hipgaia.hg123')
+            m['df_hg123'] = self._load_am_table(inventory, loaded, 'hipgaia.hg123')
             frame = m['df_hg123']
             if 'catalog' in frame:
                 names = [self._am_name(name) for name in frame['catalog']]
@@ -401,20 +421,18 @@ class DataWrapper(object):
                 if name not in solutions:
                     solutions[name] = row
 
+        return solutions, anchor, required
+
+
+    def _configure_am_references(self, selection, solutions, anchor, required):
+        m = self['AM']
         m['selection'] = dict(selection)
         m['cats'] = list(selection['catalogues'])
         m['AM_hipp'] = selection['hipp2_iad']
         m['AM_gdr4'] = selection['gdr4_iad']
         m['AM_cata'] = m['AM_astro'] = m['AM_gost'] = bool(m['cats'])
         m['use'] = bool(m['AM_hipp'] or m['AM_gdr4'] or m['AM_cata'])
-        if not m['use']:
-            return ''
 
-        required = set(m['cats'])
-        required.update(name for name, enabled in (('HIPP2', m['AM_hipp']), ('GDR4', m['AM_gdr4']))
-                        if enabled and not is_absolute(name))
-        if isinstance(anchor, str):
-            required.add(self._am_name(anchor))
         if anchor is None and not required:
             anchor = next((name for name in ('GDR4', 'GDR3', 'GDR2', 'HIPP2') if name in solutions), None)
             if anchor is None:
@@ -441,10 +459,13 @@ class DataWrapper(object):
             m['fit_reference'] = dict(m['reference_solutions'][anchor])
             m['fit_reference_name'] = anchor
 
+
+    def _load_am_measurements(self, inventory, loaded, gdr4_identifier, solutions):
+        m = self['AM']
         for name, key, identifier in (('HIPP2', 'df_hipp', 'hip2.abs'), ('GDR4', 'df_gdr4', 'gdr4.abs')):
             if (name == 'HIPP2' and m['AM_hipp']) or (name == 'GDR4' and m['AM_gdr4']):
                 if name != 'GDR4' or gdr4_identifier != 'gdr4.csv':
-                    m[key] = load(identifier)
+                    m[key] = self._load_am_table(inventory, loaded, identifier)
         if m['AM_gdr4'] and m.get('gdr4_preparation'):
             self._validate_gaia_source(m['gdr4_preparation'], m['fit_reference'],
                                        m['fit_reference_name'])
@@ -457,8 +478,7 @@ class DataWrapper(object):
             missing = set(m['cats']) - set(m['catalog_rows'])
             if missing:
                 raise ValueError('Missing catalogue measurements for ' + ', '.join(sorted(missing)))
-            m['df_gost'] = load('gost.csv', whitespace=False)
-        return ''.join('\nReading data from ' + filename for filename in loaded)
+            m['df_gost'] = self._load_am_table(inventory, loaded, 'gost.csv', whitespace=False)
 
     def export_gdr4_iad(self, path):
         """Export prepared raw Gaia CCDs as .abs plus absolute-position metadata."""
@@ -511,7 +531,7 @@ class DataWrapper(object):
 
 
     def mk_PM(self):
-        pass
+        raise NotImplementedError('Proper-motion observation loading is not implemented')
 
 
     def get_data__(self, sortby='BJD'):
@@ -575,8 +595,8 @@ class DataWrapper(object):
         # A lone catalogue uses the fit-reference declination.
         dec = frame['dec'].iloc[0] if len(frame) > 1 else anchor['dec']
         m['projection_reference'] = dict(anchor, tangent_dec=float(dec))
-        frame['ra'] = (frame['ra'] - anchor['ra']) * np.cos(np.deg2rad(dec)) * 3.6e6
-        frame['dec'] = (frame['dec'] - anchor['dec']) * 3.6e6
+        frame['ra'] = (frame['ra'] - anchor['ra']) * np.cos(np.deg2rad(dec)) * MAS_PER_DEG
+        frame['dec'] = (frame['dec'] - anchor['dec']) * MAS_PER_DEG
         frame.rename(columns={'ra': 'dra', 'dec': 'ddec'}, inplace=True)
         m['df_astro'] = frame.reset_index(drop=True)
         for index, cat in enumerate(m['cats']):
@@ -595,6 +615,18 @@ class DataWrapper(object):
 
     def astrometry_gdr4_iad(self):
         self._astrometry_iad('GDR4', 'df_gdr4')
+
+    @staticmethod
+    def _iad_tangent_origin(name, options):
+        try:
+            ra = float(options['ra0'])
+            dec = float(options['dec0'])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(name + ' along-scan positions require numeric ra0 and dec0') from exc
+        try:
+            return validate_tangent_origin(ra, dec, require_ra_range=False)
+        except ValueError as exc:
+            raise ValueError('Invalid along-scan tangent origin for ' + name) from exc
 
     def _astrometry_iad(self, name, key):
         m = self['AM']
@@ -621,7 +653,7 @@ class DataWrapper(object):
                 raise ValueError(name + ' IAD EXCESS_NOISE must be finite and nonnegative')
         if not np.allclose(frame['CPSI']**2 + frame['SPSI']**2, 1, atol=1e-3, rtol=0):
             raise ValueError(name + ' IAD CPSI/SPSI must be unit scan directions')
-        origins = frame['BJD'].values - 365.25 * frame['EPOCH'].values
+        origins = frame['BJD'].values - DAYS_PER_YEAR * frame['EPOCH'].values
         # Legacy HIP files use rounded/calendar-year EPOCH values. Preserve the
         # input convention, allowing their sub-day spread rather than rewriting it.
         spread = float(np.ptp(origins))
@@ -632,12 +664,7 @@ class DataWrapper(object):
         if kind not in ('residual', 'along_scan_position'):
             raise ValueError('Unknown IAD observation_kind for ' + name)
         if kind == 'along_scan_position':
-            try:
-                tangent = np.asarray([options['ra0'], options['dec0']], dtype=float)
-            except (KeyError, TypeError, ValueError) as exc:
-                raise ValueError(name + ' along-scan positions require numeric ra0 and dec0') from exc
-            if not np.isfinite(tangent).all() or not -90 <= tangent[1] <= 90:
-                raise ValueError('Invalid along-scan tangent origin for ' + name)
+            self._iad_tangent_origin(name, options)
         reference = m['reference_solutions'].get(name) if kind == 'residual' else None
         origin_metadata = dict(reference or {}, **options)
         origin = float(origin_metadata.get('epoch_origin', np.median(origins)))
@@ -731,7 +758,7 @@ class DataWrapper(object):
                 m['_dead_raw'][cat] = pd.read_csv(get_support('deadtime/' + gap_files[cat]), comment='#')
             dead = m['_dead_raw'][cat].copy()
             for column in ('start', 'end'):
-                dead[column] = 2457023.75 + (dead[column] - 1717.6256) * (365.25 / 1461)
+                dead[column] = 2457023.75 + (dead[column] - 1717.6256) * (DAYS_PER_YEAR / 1461)
             m['dead_' + cat.lower()] = dead
             mask = time_iad_gost < m[f'{cat.lower()}_baseline']
             for start, end in dead[['start', 'end']].to_numpy():
@@ -766,7 +793,6 @@ class DataWrapper(object):
     
     def astrometry_gost_coef(self):
         m = self['AM']
-        DAY_PER_YEAR = 365.25
         m['AM_coeffs'] = dict()
         for cat in m['cats']:
             mask = m[f'mask_{cat}']
@@ -774,7 +800,7 @@ class DataWrapper(object):
             ref_ep = m[f'AM_{cat}_ref_ep']
             
             dgost_time = dgost['BJD'].values - ref_ep
-            time_factor = dgost_time / DAY_PER_YEAR
+            time_factor = dgost_time / DAYS_PER_YEAR
 
             sin_psi = dgost['SPSI'].values
             cos_psi = dgost['CPSI'].values
@@ -906,10 +932,7 @@ class DataWrapper(object):
 class reddlog(object):
     def __init__(self):
         self.log = ''
-        try:
-            self.terminal_width = os.get_terminal_size().columns
-        except Exception:
-            self.terminal_width = pd.get_option('display.width')
+        self.terminal_width = terminal_width()
         self.baddies_list = ["\x1b[", '0m', '1m', '4m', '7m', '31m', '32m']
 
         self.start_message()
@@ -1289,10 +1312,8 @@ def adjust_str_length(my_list):
 
 
 def mk_table(headers, values):
-    # sets the val length to the length of the biggest name
-    par_box_names = values[0]
-    max_length = max(len(item) for item in par_box_names)
-    par_box_names = [item.ljust(max_length) for item in par_box_names]
+    """Retain the historical entry point while making its missing result explicit."""
+    raise NotImplementedError('Use tabulate or reddlog.log_blocks_table to render tables')
 
 
 def fold_dataframe(df, per=None):

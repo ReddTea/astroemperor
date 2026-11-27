@@ -1,8 +1,15 @@
+from astroemperor.astrometry_geometry import tangent_plane as _tangent_plane
+from astroemperor.parameter_layout import ParameterLayout
+from astroemperor.units import LEGACY_MAS_PER_RAD
+
+_am_parameter_layout = ParameterLayout(mod_fixed_)
+
+
 def _expanded_am_theta(theta):
-    theta = np.asarray(theta)
-    for index in A_:
-        theta = np.insert(theta, index, mod_fixed_[index])
-    return theta
+    # Standalone model-source callers may omit fixed-parameter metadata.
+    if not _am_parameter_layout.nfull:
+        return np.asarray(theta)
+    return _am_parameter_layout.expand(theta, allow_full=False, dtype=None)
 
 
 def dra_star_mas(ra2_deg, dec2_deg, ra1_deg, dec1_deg):
@@ -44,7 +51,7 @@ def calc_astro_new(theta, plx):
     return np.array([
         beta * (B * X + G * Y),
         beta * (A * X + F * Y),
-        -beta * (C * X + H * Y) * plx / 206265e3,
+        -beta * (C * X + H * Y) * plx / LEGACY_MAS_PER_RAD,
         alpha * (B * VX + G * VY),
         alpha * (A * VX + F * VY),
         alpha0 * (C * VX + H * VY) * AUYR2KMS,
@@ -125,15 +132,6 @@ def _project_iad_residual(epoch, bary, source):
             + data['PARF'].values * delta[2])
 
 
-def _tangent_plane(ra, dec, ra0, dec0):
-    ra, dec, ra0, dec0 = map(np.deg2rad, (ra, dec, ra0, dec0))
-    da = ra - ra0
-    denominator = np.sin(dec0) * np.sin(dec) + np.cos(dec0) * np.cos(dec) * np.cos(da)
-    xi = np.cos(dec) * np.sin(da) / denominator
-    eta = (np.cos(dec0) * np.sin(dec) - np.sin(dec0) * np.cos(dec) * np.cos(da)) / denominator
-    return xi * (180 / np.pi) * MAS_PER_DEG, eta * (180 / np.pi) * MAS_PER_DEG
-
-
 def predict_iad(source, orbit, reference_state):
     epoch = orbit[:, source['slice']]
     if source['observation_kind'] == 'along_scan_position':
@@ -154,8 +152,8 @@ def obs_lin_prop_simple(obs, times=None, ref_epoch=None):
     ref_epoch = AM_ref_epoch_ if ref_epoch is None else ref_epoch
     RA, DEC, PLX, PMRA, PMDEC, RV = obs
     dt = times - ref_epoch
-    decs = np.deg2rad(DEC) + PMDEC * dt / DAY_PER_YEAR / 206265e3
-    ras = np.deg2rad(RA) + PMRA * dt / DAY_PER_YEAR / np.cos(decs) / 206265e3
+    decs = np.deg2rad(DEC) + PMDEC * dt / DAY_PER_YEAR / LEGACY_MAS_PER_RAD
+    ras = np.deg2rad(RA) + PMRA * dt / DAY_PER_YEAR / np.cos(decs) / LEGACY_MAS_PER_RAD
     return np.column_stack((np.rad2deg(ras), np.rad2deg(decs),
                             np.repeat(PLX, len(times)), np.repeat(PMRA, len(times)),
                             np.repeat(PMDEC, len(times)), np.repeat(RV, len(times))))
@@ -184,11 +182,11 @@ def gaussian_loglike_iid(residuals, var):
     return -0.5 * (np.sum(residuals**2 / var + np.log(var)) + residuals.size * LOG_2PI)
 
 
-def gaussian_loglike_mvn(residuals, inv_cov, log_det_cov, jitter_sq=1.0):
-    if jitter_sq <= 0:
+def gaussian_loglike_mvn(residuals, inv_cov, log_det_cov, variance_scale=1.0):
+    if variance_scale <= 0:
         return -np.inf
-    quad = residuals @ inv_cov @ residuals / jitter_sq
-    return -0.5 * (quad + residuals.size * np.log(jitter_sq) + log_det_cov
+    quad = residuals @ inv_cov @ residuals / variance_scale
+    return -0.5 * (quad + residuals.size * np.log(variance_scale) + log_det_cov
                    + residuals.size * LOG_2PI)
 
 
@@ -217,11 +215,11 @@ def loglike_AM_components(theta, return_diagnostics=False):
                         if return_diagnostics else float(ll))
     if CATALOG_SOURCES:
         abs_gost = _prepare_gost_inputs(orbit, obs_lin_prop_PA(reference_state))
-        scale = theta[AM_JITTER_INDICES['CATALOGUES']]**2
+        scale = theta[AM_SCALAR_INDICES['CATALOGUES']]**2
         for name, source in CATALOG_SOURCES.items():
             residual = source['observed'] - source['GSV'] @ abs_gost[source['mask']]
             ll = gaussian_loglike_mvn(residual, source['inv_covariance'],
-                                      source['log_det_covariance'], jitter_sq=scale)
+                                      source['log_det_covariance'], variance_scale=scale)
             chi2 = residual @ source['inv_covariance'] @ residual / scale if scale > 0 else np.inf
             result[name] = ({'loglike': float(ll), 'residuals': residual,
                              'inv_covariance': source['inv_covariance'],
