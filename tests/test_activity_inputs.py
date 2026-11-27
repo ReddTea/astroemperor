@@ -150,6 +150,45 @@ class StellarInformationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'must use day'):
             stellar_information(self.path, explicit={'rotation_period': {'value': 2, 'unit': 'year'}})
 
+    def test_supporting_fields_and_citations_survive_reload(self):
+        entries = {
+            'Prot': {'value': 30., 'unit': 'day', 'citation': 'rotation paper', 'bibcode': 'rotation-ref'},
+            'Pmag': {'value': 3000., 'unit': 'day', 'source': 'local cycle catalogue'},
+            'Stellar type': {'value': 'G2V', 'citation': 'spectral paper'},
+            'Luminosity': {'value': 1.2, 'unit': 'Lsun'},
+            'B-V': {'value': -.1, 'unit': 'mag'},
+            'vsini*': {'value': 3., 'unit': 'km/s'},
+            'Radius': {'value': 1.1, 'unit': 'solRad',
+                       'uncertainty_lower_bound': 1., 'uncertainty_upper_bound': 1.2,
+                       'provenance': {'column': 'radius_flame'}},
+            'Teff': {'value': 5800., 'unit': 'K'},
+            "R'HK": {'value': 1e-5, 'unit': ''},
+            "logR'HK": {'value': -5., 'unit': 'dex'},
+        }
+        result = stellar_information(self.path, explicit=entries)
+        restored = stellar_information(self.path)
+        self.assertEqual(restored['fields'], result['fields'])
+        self.assertEqual(restored['fields']['rotation_period']['citation'], 'rotation paper')
+        self.assertEqual(restored['fields']['magnetic_cycle_period']['value'], 3000.)
+        self.assertEqual(restored['fields']['rhk_prime']['value'], 1e-5)
+        self.assertEqual(restored['fields']['log_rhk_prime']['value'], -5.)
+        self.assertEqual(restored['fields']['stellar_radius']['uncertainty_upper_bound'], 1.2)
+        self.assertIsNone(restored['fields']['stellar_radius']['uncertainty'])
+
+    def test_override_clears_measurement_citation_and_archived_uncertainty(self):
+        stellar_information(self.path, local_metadata={'rotation_period': {
+            'value': 20., 'uncertainty': 1., 'citation': 'older paper', 'bibcode': 'older-reference'}})
+        result = stellar_information(self.path, explicit={'rotation_period': 25.})
+        field = result['fields']['rotation_period']
+        self.assertIsNone(field['uncertainty'])
+        self.assertNotIn('citation', field)
+        self.assertNotIn('bibcode', field)
+
+    def test_validation_only_does_not_create_file(self):
+        result = stellar_information(self.path, explicit={'teff': 5700.}, save=False)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(result['fields']['teff']['value'], 5700.)
+
     def test_nonphysical_values_and_uncertainties_fail_clearly(self):
         with self.assertRaisesRegex(ValueError, 'must be positive'):
             stellar_information(self.path, explicit={'stellar_mass': -1})

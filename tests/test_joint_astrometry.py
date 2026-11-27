@@ -184,9 +184,9 @@ class JointSimulationTests(unittest.TestCase):
                 self.assertEqual(model.kplan__, 2)
                 self.assertEqual(model.nins__, 2)
                 parameters = {p['name']: p for p in report['parameters']}
-                self.assertEqual(parameters['Error Scale Gaia DR4']['prior'], 'LogUniform')
+                self.assertEqual(parameters['Jitter Scalar Gaia']['prior'], 'LogUniform')
                 self.assertEqual(parameters['Systemic Radial Velocity']['value'], 120.)
-                self.assertEqual('Jitter Hipparcos' in parameters, dataset is not None)
+                self.assertEqual('Jitter Hipp' in parameters, dataset is not None)
                 if dataset:
                     self.assertEqual(report['astrometric_noise'][dataset]['jitter_mas'], 0.4)
                     self.assertEqual(report['astrometric_noise'][dataset]['error_scale'], 1.)
@@ -209,6 +209,37 @@ class JointSimulationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'standalone'):
             sim.load_data('target')
 
+    def test_noise_conditions_and_metadata_follow_their_mission_and_covariance_role(self):
+        sim = self.simulation('hip2_iad_recalibrated')
+        sim.load_data('target')
+        values = {'Jitter Hipp': .9, 'Jitter Gaia': .4,
+                  'Jitter Scalar Hipp': 1.25, 'Jitter Scalar Gaia': 1.15}
+        for name, value in values.items():
+            sim.add_condition([name, 'fixed', value])
+        model = sim.prepare_joint_model(1)
+        self.assertFalse(sim.conds)
+        parameters = {p.name: p for block in model for p in block}
+        for name, symbol, texname, unit in (
+                ('Jitter Hipp', 'J⁽ᴴ⁾', r'J_{\rm Hipp}', 'mas'),
+                ('Jitter Gaia', 'J⁽ᴳ⁾', r'J_{\rm Gaia}', 'mas'),
+                ('Jitter Scalar Hipp', 'S⁽ᴴ⁾', r'S_{\rm Hipp}', ''),
+                ('Jitter Scalar Gaia', 'S⁽ᴳ⁾', r'S_{\rm Gaia}', '')):
+            parameter = parameters[name]
+            self.assertEqual((parameter.mininame, parameter.texname, parameter.unit), (symbol, texname, unit))
+            self.assertFalse(parameter.is_circular)
+            self.assertFalse(parameter.is_hou)
+        theta = np.array([np.mean(p.limits) if p.name != 'Offset PLX' else 0.
+                          for block in model for p in block[block.C_]])
+        report = sim.joint_astrometry_report(theta)
+        for mission, jitter, scalar in (('Gaia DR4', .4, 1.15), ('Hipparcos IAD', .9, 1.25)):
+            self.assertEqual(report['astrometric_noise'][mission]['jitter_mas'], jitter)
+            self.assertEqual(report['astrometric_noise'][mission]['error_scale'], scalar)
+        self.assertEqual({p['name']: p['value'] for p in report['parameters'] if p['name'] in values}, values)
+        sim.add_condition(['Jitter Scalar Gaia', 'fixed', 0.])
+        sim.apply_conditions()
+        with self.assertRaisesRegex(ValueError, 'Jitter Scalar Gaia'):
+            sim.update_model()
+
     def test_generated_priors(self):
         sim = self.simulation('none')
         sim.astrometric_noise = {'gaia': {'fit_error_scale': True}}
@@ -226,8 +257,8 @@ class JointSimulationTests(unittest.TestCase):
         prior = namespace['my_prior']
         x = np.full(sim.model.ndim__, 0.5)
         params = {p.name: p for b in sim.model for p in b}
-        jitter = params['Jitter Gaia DR4'].cpointer
-        scale = params['Error Scale Gaia DR4'].cpointer
+        jitter = params['Jitter Gaia'].cpointer
+        scale = params['Jitter Scalar Gaia'].cpointer
         inclination = params['Inclination 1'].cpointer
         x[scale] = 0.25
         x[inclination] = 0.25
@@ -259,4 +290,4 @@ class JointSimulationTests(unittest.TestCase):
         sim.astrometric_noise = {'gaia': {'fit_jitter': False, 'jitter': 0.}}
         sim.load_data('target')
         model = sim.prepare_joint_model(0)
-        self.assertIn('Jitter Gaia DR4', [p.name for b in model for p in b[b.A_]])
+        self.assertIn('Jitter Gaia', [p.name for b in model for p in b[b.A_]])

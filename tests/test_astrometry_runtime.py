@@ -205,6 +205,29 @@ class IndependentAstrometryRuntimeTests(unittest.TestCase):
         self.assertFalse(list(script_path.parent.glob('temp_gost*.csv')))
         self.assertEqual(model.bloques[-1].jitter_sources, ('HIPP2', 'GDR4'))
 
+    def test_angular_jitters_and_catalogue_scalar_use_distinct_definitions_and_indices(self):
+        wrapper, rv = self.load(hipp=True, gdr4=True, catalogues=('GDR2', 'GDR3'))
+        functions, theta, model, _ = self.generate(wrapper, rv)
+        block = next(block for block in model if block.type_ == 'AstrometryJitter')
+        self.assertEqual([(p.name, p.unit, p.mininame, p.texname) for p in block], [
+            ('Jitter Hipp', 'mas', 'J⁽ᴴ⁾', r'J_{\rm Hipp}'),
+            ('Jitter Scalar Gaia', '', 'S⁽ᴳ⁾', r'S_{\rm Gaia}'),
+            ('Jitter Gaia', 'mas', 'J⁽ᴳ⁾', r'J_{\rm Gaia}'),
+        ])
+        self.assertEqual(set(functions['AM_JITTER_INDICES']), {'HIPP2', 'GDR4'})
+        self.assertEqual(set(functions['AM_SCALAR_INDICES']), {'CATALOGUES'})
+        before = functions['loglike_AM_components'](theta, return_diagnostics=True)
+        changed = theta.copy()
+        changed[functions['AM_JITTER_INDICES']['HIPP2']] = .7
+        changed[functions['AM_JITTER_INDICES']['GDR4']] = .4
+        changed[functions['AM_SCALAR_INDICES']['CATALOGUES']] = 2.3
+        after = functions['loglike_AM_components'](changed, return_diagnostics=True)
+        np.testing.assert_allclose(after['HIPP2']['variance'] - before['HIPP2']['variance'], .7**2 - .1**2)
+        np.testing.assert_allclose(after['GDR4']['variance'] - before['GDR4']['variance'], .4**2 - .1**2)
+        for name in ('GDR2', 'GDR3'):
+            self.assertAlmostEqual(after[name]['variance_scale'], 2.3**2)
+            np.testing.assert_allclose(after[name]['residuals'], before[name]['residuals'])
+
     def test_gdr4_residuals_contribute_to_the_likelihood(self):
         wrapper, rv = self.load(hipp=True, gdr4=True)
         functions, theta, _, _ = self.generate(wrapper, rv)
@@ -360,7 +383,7 @@ class IndependentAstrometryRuntimeTests(unittest.TestCase):
                       if block.type_ == 'AstrometryJitter')
         self.assertEqual(errors.jitter_sources, ('HIPP2', 'GDR4'))
         self.assertEqual([parameter.name for parameter in errors],
-                         ['Jitter Hipp', 'Jitter GDR4'])
+                         ['Jitter Hipp', 'Jitter Gaia'])
         self.assertFalse(any(block.type_ in ('Offset', 'Jitter')
                              for block in simulation.blocks__))
 

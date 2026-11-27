@@ -103,7 +103,7 @@ class VectorisedAstrometryTests(unittest.TestCase):
         batch = AstrometryModel(runtime)
         points = np.tile(theta, (4, 1))
         points[1, runtime['AM_OFFSET_SLICE'].start + 2] = runtime['AM_PLX_ref'] + 1.
-        points[2, runtime['AM_JITTER_INDICES']['CATALOGUES']] = 0.
+        points[2, runtime['AM_SCALAR_INDICES']['CATALOGUES']] = 0.
         points[3, 3] = 1.1
         values = batch(points)
         self.assertTrue(np.isfinite(values[0]))
@@ -284,7 +284,8 @@ class VectorisedJointAstrometryTests(unittest.TestCase):
             with self.subTest(mode=mode), contextlib.redirect_stdout(io.StringIO()):
                 sim = case.simulation(mode)
                 sim.astrometric_noise = {'gaia': {'fit_error_scale': True},
-                                         'hipparcos': {'fit_jitter': False, 'jitter': .4}}
+                                         'hipparcos': {'fit_jitter': False, 'jitter': .4,
+                                                      'fit_error_scale': True}}
                 sim.load_data('target')
                 sim.set_engine('reddemcee')
                 sim.engine_config['vectorised'] = True
@@ -297,6 +298,8 @@ class VectorisedJointAstrometryTests(unittest.TestCase):
                     function = runtime['my_likelihood']
                     np.testing.assert_allclose(function(points), [function(point) for point in points],
                                                rtol=1e-10, atol=1e-6)
+                    np.testing.assert_allclose(runtime['my_prior'](points),
+                                               [runtime['my_prior'](point) for point in points], rtol=1e-12)
                     prediction, variance = runtime['my_model_vectorised'](points)
                     for i, point in enumerate(points):
                         expected, expected_variance = runtime['my_model'](point)

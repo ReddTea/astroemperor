@@ -187,10 +187,10 @@ class AstrometryModesTests(unittest.TestCase):
         sim.load_data('target')
         model = sim.prepare_joint_model(0)
         params = {p.name: p for block in model for p in block}
-        self.assertEqual(params['Jitter Gaia DR4'].limits, [0., 5.])
-        self.assertEqual(params['Jitter Hipparcos'].fixed, .4)
-        self.assertEqual(params['Error Scale Hipparcos'].fixed, 1.)
-        self.assertEqual(params['Error Scale Gaia DR4'].limits, [.2, 5.])
+        self.assertEqual(params['Jitter Gaia'].limits, [0., 5.])
+        self.assertEqual(params['Jitter Hipp'].fixed, .4)
+        self.assertEqual(params['Jitter Scalar Hipp'].fixed, 1.)
+        self.assertEqual(params['Jitter Scalar Gaia'].limits, [.2, 5.])
         for key, value in [('jitter', -1.), ('jitter', np.nan),
                             ('error_scale', 0.), ('error_scale', np.inf)]:
             bad = self.simulation()

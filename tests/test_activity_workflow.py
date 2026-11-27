@@ -66,6 +66,27 @@ class ActivityWorkflowTests(unittest.TestCase):
         self.assertTrue((self.base / 'diagnostics' / 'diagnostics.json').exists())
         self.assertEqual(sim.blocks__, [])
 
+    def test_disabled_preanalysis_ignores_metadata_lookup_flags(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            sim = self.simulation(False)
+            sim.pre_analysis_config.update(stellar_catalogue=True, simbad=True)
+            with patch('astroemperor.stellar_enrichment.enrich_stellar_information') as enrich:
+                sim.load_data('test')
+        enrich.assert_not_called()
+
+    def test_catalogue_lookup_works_with_rv_only_and_no_astrometry_activation(self):
+        am = self.base / 'datafiles' / 'test' / 'AM'
+        am.mkdir()
+        (am / 'test_gaia_dr3.csv').write_text('source_id,teff_gspphot,lum_flame,radius_flame\n123,5700,1.2,1.1\n')
+        with contextlib.redirect_stdout(io.StringIO()):
+            sim = self.simulation()
+            sim.pre_analysis_config['stellar_catalogue'] = True
+            sim.load_data('test')
+        self.assertFalse(sim.switch_AM)
+        self.assertEqual(sim.stellar_info['fields']['teff']['value'], 5700.)
+        self.assertEqual(sim.stellar_info['fields']['luminosity']['value'], 1.2)
+        self.assertIn('citation', sim.stellar_info['fields']['stellar_radius'])
+
     def test_library_mass_default_is_unavailable_but_explicit_one_is_retained(self):
         with contextlib.redirect_stdout(io.StringIO()):
             sim = self.simulation()
