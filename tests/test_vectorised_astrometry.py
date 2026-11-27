@@ -173,7 +173,7 @@ class VectorisedAstrometryTests(unittest.TestCase):
 
 class VectorisedJointAstrometryTests(unittest.TestCase):
     def make_model(self, datasets, nplanets=1, fixed_indices=()):
-        from astroemperor.joint_astrometry import JointAstrometry, reference_state
+        from astroemperor.astrometry.joint_astrometry import JointAstrometry, reference_state
         from astroemperor.support.vectorised.joint_astrometry import JointAstrometryModel
         import test_joint_astrometry as joint_fixture
         start = 7 * nplanets
@@ -198,7 +198,7 @@ class VectorisedJointAstrometryTests(unittest.TestCase):
         return JointAstrometryModel(runtime), np.delete(values, fixed_indices), joint
 
     def test_joint_diagonal_correlated_and_calibrated_modes(self):
-        from astroemperor.joint_astrometry import CatalogueAstrometry, FrameCalibration
+        from astroemperor.astrometry.joint_astrometry import CatalogueAstrometry, FrameCalibration
         import test_joint_astrometry as fixture
         for correlated, calibration, catalogue, nplanets in itertools.product(
                 (False, True), (False, True), (False, True), (0, 1, 2)):
@@ -256,7 +256,7 @@ class VectorisedJointAstrometryTests(unittest.TestCase):
                                    rtol=1e-7, atol=1e-7)
 
     def test_gaussian_calibration_and_bad_covariance_isolation(self):
-        from astroemperor.joint_astrometry import _gaussian
+        from astroemperor.astrometry.joint_astrometry import _gaussian
         from astroemperor.support.vectorised.joint_astrometry import gaussian
         rng = np.random.RandomState(1)
         residual = rng.normal(size=(8, 7))

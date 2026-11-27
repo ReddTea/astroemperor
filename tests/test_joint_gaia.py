@@ -11,8 +11,8 @@ from astropy.table import MaskedColumn, Table
 import numpy as np
 import pandas as pd
 
-from astroemperor.joint_astrometry import FrameCalibration, predict_al
-from astroemperor.joint_gaia import load_gaia_dr4, reproduce_gaia_source
+from astroemperor.astrometry.joint_astrometry import FrameCalibration, predict_al
+from astroemperor.astrometry.joint_gaia import load_gaia_dr4, reproduce_gaia_source
 
 
 SOURCE_ID = 3937211745905473024

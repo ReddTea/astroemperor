@@ -11,7 +11,7 @@ import pandas as pd
 
 from astroemperor.block_repo import AstrometryJitterBlock, AstrometryOffsetBlock
 from astroemperor.emp_model import ReddModel
-from astroemperor.gaia_iad import read_gaia_epoch_csv, export_gaia_iad
+from astroemperor.astrometry.gaia_iad import read_gaia_epoch_csv, export_gaia_iad
 from astroemperor.qol_utils import DataWrapper
 
 

@@ -11,7 +11,7 @@ from astroemperor.block_repo import (
     JitterBlock, MOAVBlock, OffsetBlock, SAIBlock, SmartSetter,
 )
 from astroemperor.emp_model import Parameter, Parameter_Block, ReddModel
-from astroemperor.parameter_layout import ParameterLayout
+from astroemperor.param_repo import ParameterLayout
 
 
 class ParameterLayoutTests(unittest.TestCase):

@@ -1,0 +1,132 @@
+"""Canonical module locations, historical pickle paths and lazy import contracts."""
+
+import importlib
+import os
+from pathlib import Path
+import pickle
+import subprocess
+import sys
+import textwrap
+import unittest
+
+import numpy as np
+
+import astroemperor
+from astroemperor import globals as constants, param_repo
+
+
+ASTROMETRY_MODULES = (
+    'gaia_iad', 'joint_astrometry', 'joint_gaia', 'joint_hipparcos',
+    'astrometry_geometry', 'astrometry_inputs', 'astrometry_plotting',
+)
+LEGACY_EXPORTS = (
+    ('parameter_layout', 'param_repo', 'ParameterLayout'),
+    ('parameter_formats', 'param_repo', 'format_mixture_posterior'),
+    ('units', 'globals', 'MAS_PER_DEG_LONG'),
+    ('gaia_iad', 'astrometry.gaia_iad', 'read_gaia_epoch_csv'),
+    ('joint_astrometry', 'astrometry.joint_astrometry', 'EpochAstrometry'),
+    ('joint_gaia', 'astrometry.joint_gaia', 'load_gaia_dr4'),
+    ('joint_hipparcos', 'astrometry.joint_hipparcos', 'load_hip2_iad'),
+    ('astrometry_geometry', 'astrometry.astrometry_geometry', 'tangent_plane'),
+    ('astrometry_inputs', 'astrometry.astrometry_inputs', 'resolve_joint_inputs'),
+    ('astrometry_plotting', 'astrometry.astrometry_plotting', 'plot_joint'),
+)
+
+
+class ModuleLayoutTests(unittest.TestCase):
+    def test_canonical_locations_replace_the_old_source_files(self):
+        package = Path(astroemperor.__file__).resolve().parent
+        for name in ASTROMETRY_MODULES:
+            with self.subTest(module=name):
+                module = importlib.import_module('astroemperor.astrometry.' + name)
+                self.assertEqual(Path(module.__file__).resolve(), package / 'astrometry' / (name + '.py'))
+                self.assertFalse((package / (name + '.py')).exists())
+        for name in ('parameter_layout', 'parameter_formats', 'units'):
+            with self.subTest(module=name):
+                self.assertFalse((package / (name + '.py')).exists())
+
+    def test_merged_parameter_and_unit_apis_keep_their_contracts(self):
+        layout = param_repo.ParameterLayout([2., None, -3., None])
+        np.testing.assert_array_equal(layout.expand([7., 8.]), [2., 7., -3., 8.])
+        self.assertEqual(param_repo.ParameterLayout.__module__, 'astroemperor.param_repo')
+        self.assertTrue(callable(param_repo.format_mixture_prior))
+        self.assertTrue(callable(param_repo.format_mixture_posterior))
+        self.assertEqual(param_repo.SUBSCRIPT_NUMBERS[2], '₂')
+        self.assertEqual(constants.DAYS_PER_YEAR, 365.25)
+        self.assertEqual(constants.AU_METRES, 149597870700.)
+        self.assertIsInstance(constants.MAS_PER_DEG_LONG, np.longdouble)
+        self.assertEqual(constants.MAS_PER_DEG_LONG, np.longdouble(constants.MAS_PER_DEG))
+        self.assertEqual(constants.LEGACY_AUYR_KMS, 4.74047)
+        self.assertEqual(constants.LEGACY_PC_TO_AU, 206265)
+        self.assertNotEqual(constants.AUYR_KMS, constants.LEGACY_AUYR_KMS)
+
+    def test_legacy_import_attributes_are_the_canonical_objects(self):
+        for old_name, new_name, attribute in LEGACY_EXPORTS:
+            with self.subTest(module=old_name):
+                old = importlib.import_module('astroemperor.' + old_name)
+                canonical = importlib.import_module('astroemperor.' + new_name)
+                self.assertIs(getattr(old, attribute), getattr(canonical, attribute))
+                self.assertIs(sys.modules['astroemperor.' + old_name], canonical)
+
+    def test_historical_global_pickle_references_resolve_to_canonical_classes(self):
+        references = [('parameter_layout', 'param_repo', 'ParameterLayout')]
+        references.extend(('joint_astrometry', 'astrometry.joint_astrometry', name)
+                          for name in ('FrameCalibration', 'EpochAstrometry',
+                                       'CatalogueAstrometry', 'JointAstrometry', '_AstrometricTerm'))
+        for old_name, new_name, attribute in references:
+            with self.subTest(class_name=attribute):
+                canonical = getattr(importlib.import_module('astroemperor.' + new_name), attribute)
+                # Protocol 0 GLOBAL records are the module/class references in old pickles.
+                historical = ('castroemperor.' + old_name + '\n' + attribute + '\n.').encode('ascii')
+                self.assertIs(pickle.loads(historical), canonical)
+                current = pickle.dumps(canonical, protocol=0)
+                self.assertIn(('astroemperor.' + new_name).encode('ascii'), current)
+                self.assertIs(pickle.loads(current), canonical)
+
+    def test_fresh_import_keeps_optional_aliases_lazy_before_astropy_imports(self):
+        script = textwrap.dedent('''
+            import importlib
+            import sys
+            import astroemperor
+
+            optional = {
+                'joint_gaia': 'load_gaia_dr4',
+                'joint_hipparcos': 'load_hip2_iad',
+                'astrometry_plotting': 'plot_joint',
+            }
+            for name in optional:
+                canonical = 'astroemperor.astrometry.' + name
+                assert canonical not in sys.modules, canonical
+                alias = importlib.import_module('astroemperor.' + name)
+                for probe in ('__file__', '__path__', '__wrapped__'):
+                    getattr(alias, probe, None)
+                assert canonical not in sys.modules, canonical
+
+            # Astropy inspects imported modules while initializing optional integrations.
+            from astropy.time import Time
+            from astropy.io.votable import parse_single_table
+            assert Time(2451545., format='jd', scale='tcb').tcb.jd == 2451545.
+            for name in optional:
+                assert 'astroemperor.astrometry.' + name not in sys.modules, name
+            for name, attribute in optional.items():
+                alias = importlib.import_module('astroemperor.' + name)
+                exported = getattr(alias, attribute)
+                canonical = importlib.import_module('astroemperor.astrometry.' + name)
+                assert exported is getattr(canonical, attribute)
+                assert sys.modules['astroemperor.' + name] is canonical
+            assert 'htof' not in sys.modules
+            assert 'gaiasupdate' not in sys.modules
+            print('lazy aliases and Astropy imports succeeded')
+        ''')
+        environment = os.environ.copy()
+        source_root = str(Path(astroemperor.__file__).resolve().parent.parent)
+        environment['PYTHONPATH'] = os.pathsep.join(
+            filter(None, (source_root, environment.get('PYTHONPATH'))))
+        result = subprocess.run([sys.executable, '-c', script], env=environment,
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('lazy aliases and Astropy imports succeeded', result.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

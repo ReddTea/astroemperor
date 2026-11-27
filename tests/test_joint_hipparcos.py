@@ -12,8 +12,8 @@ import pandas as pd
 from astropy.time import Time
 from scipy.linalg import cholesky, solve_triangular
 
-from astroemperor.joint_astrometry import CATALOGUE_ORDER, predict_al
-from astroemperor.joint_hipparcos import load_hip2_iad, load_hipparcos_catalogue
+from astroemperor.astrometry.joint_astrometry import CATALOGUE_ORDER, predict_al
+from astroemperor.astrometry.joint_hipparcos import load_hip2_iad, load_hipparcos_catalogue
 
 
 def scans():

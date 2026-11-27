@@ -10,7 +10,7 @@ from scipy.integrate import quad
 from scipy.stats import multivariate_normal
 
 from astroemperor import Simulation
-from astroemperor.joint_astrometry import (
+from astroemperor.astrometry.joint_astrometry import (
     AU_M, AUYR_KMS, DAY_S, MAS_PER_RAD, YEAR, CatalogueAstrometry, EpochAstrometry,
     FrameCalibration, _AstrometricTerm, companion_mass_and_axis, kepler_coordinates,
     orbital_rv, predict_al, reference_state, rv_elapsed_tcb, sky_basis, space_motion,

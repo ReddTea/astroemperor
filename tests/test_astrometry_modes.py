@@ -15,12 +15,12 @@ import numpy as np
 from astropy.time import Time
 
 from astroemperor import Simulation, canvas
-from astroemperor.astrometry_inputs import encode_joint_inputs, decode_joint_inputs
-from astroemperor.joint_astrometry import (
+from astroemperor.astrometry.astrometry_inputs import encode_joint_inputs, decode_joint_inputs
+from astroemperor.astrometry.joint_astrometry import (
     EpochAstrometry, FrameCalibration, JointAstrometry, elapsed_in_scale,
     local_plane_coordinates, predict_al, reference_state,
 )
-from astroemperor.joint_hipparcos import load_hip2_iad
+from astroemperor.astrometry.joint_hipparcos import load_hip2_iad
 from astroemperor.support.vectorised.joint_astrometry import JointAstrometryModel
 from astroemperor.support.vectorised.astrometry import AstrometryModel
 import test_joint_astrometry as joint_fixture
