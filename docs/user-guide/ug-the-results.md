@@ -9,13 +9,16 @@ All results can be found in the `datalogs` folder:
  ┣ 📂datalogs
  ┃ ┣ 📂51Peg
  ┃ ┃ ┗ 📂run_1
+ ┃ ┃ ┃ ┗ 📂temp
+ ┃ ┃ ┃ ┃ ┣ 📜temp_script_51Peg_run_1.py
+ ┃ ┃ ┃ ┃ ┣ 📜temp_kernel_51Peg_run_1_00
+ ┃ ┃ ┃ ┃ ┗ 📜temp_kernel_51Peg_run_1_01
  ┃ ┃ ┃ ┗ 📂k_0
  ┃ ┃ ┃ ┗ 📂k_1
  ┃ ┃ ┃ ┃ ┗ 📂plots
  ┃ ┃ ┃ ┃ ┗ 📂restore
  ┃ ┃ ┃ ┃ ┗ 📂samples
  ┃ ┃ ┃ ┃ ┗ 📂tables
- ┃ ┃ ┃ ┃ ┗ 📂temp
  ┃ ┃ ┃ ┃ ┗ 📜best_fit.dat
  ┃ ┃ ┃ ┃ ┗ 📜log_1_51Peg.dat
 ```
@@ -26,7 +29,7 @@ All results can be found in the `datalogs` folder:
 - The `restore` folder contains the chain members compressed in `.h5` format as well as the residuals of the model. This folder must be targeted to continue a run from this point.
 - The `samples` folder is deprecated.
 - The `tables` folder contains information about the chains, the parameters and the stats, as well as copy-pastable latex tables.
-- The `temp` folder contains all the temporary files made for the run.
+- All generated temporary files are written and read under `datalogs/<starname>/run_<number>/temp/`: sampling scripts, kernel snippets, model source, RV and astrometry data, and plotting helpers. They remain available if sampling fails. Model and data filenames include the `k<number>` stage to keep different models separate. Kernel filenames end in `00` for initialisation and `01` for parameter updates.
 
 ## Tables
 
@@ -204,5 +207,12 @@ Each Block has its own corner plot, provided it has two or more dimensions. For 
 
 ### Gaussian Mixtures
 
-The Gaussian Mixtures are also plotted, for example, the amplitude parameter of the Keplerian Block:
+Gaussian mixture fitting and plotting are disabled by default. Enable both to fit and plot them:
+
+```python
+sim.gaussian_mixtures_fit = True
+sim.plot_gaussian_mixtures['plot'] = True
+```
+
+For example, the amplitude parameter of the Keplerian Block:
 ![png](img/gm/kep_amp.png)

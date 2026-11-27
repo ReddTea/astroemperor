@@ -6,8 +6,9 @@ You can select which Bayesian Sampling algorithm–the engine–by using `set_en
 sim.set_engine('reddemcee')
 ```
 
-Each engine is managed through two distinct dictionaries. `engine_config` is passed as named arguments to the sampler itself, and `run_config` sets options within `EMPEROR` to interact with the sampler.
+Each engine is managed through two dictionaries. `engine_config` configures the sampler, while `run_config` controls how `EMPEROR` runs it.
 
+Storage and likelihood evaluation options are covered in [Backends and Parallelisation](ug-backends-and-parallelisation.md).
 
 ## reddemcee
 
@@ -32,6 +33,7 @@ More information on `reddemcee`'s options can be found on [reddemcee's documenta
 | adapt_tau     | float      | Ladder adaptation decay timescale.             |
 | adapt_nu      | float      | Ladder adaptation decay rate.                  |
 | progress      | bool       | Wheter to display the progress bar.            |
+| vectorised    | bool       | Evaluates batches of walkers and bypasses the multiprocessing pool. Defaults to `False`. |
 
 As an example, after setting the engine, you could change the number of [ntemps, nwalkers, nsweeps, nsteps] to use in the run, the temperature adaptation rate, and the initial inverse temperatures:
 

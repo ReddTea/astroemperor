@@ -1,6 +1,6 @@
 # Model Management
 
-Modelling is done via `blocks`, which are objects containing a specific part of the overall model. Each block represents a single function, and contains its associated parameters (in `specs` objects), and all relevant metadata (e.g. model name, \LaTeX representation, cardinality, dimensionality, python dependencies, and script-writing routines). `Specs`, in turn, hold their own metadata for each parameter (e.g. parameter name, units, boundaries, and prior distribution). After a run is executed, its results are stored locally and accessed by the main script for post-processing.
+Modelling is done via `blocks`, which are objects containing a specific part of the overall model. Each block represents a single function, and contains its associated parameters (in `specs` objects), and all relevant metadata (e.g. model name, LaTeX representation, cardinality, dimensionality, python dependencies, and script-writing routines). `Specs`, in turn, hold their own metadata for each parameter (e.g. parameter name, units, boundaries, and prior distribution). After a run is executed, its results are stored locally and accessed by the main script for post-processing.
 
 There are two ways of adding `blocks` in `emperor`, manually, and through the automatic mode. We start by making a short summary of each available block for the automatic mode, and we show how to use them in the code.
 
@@ -11,7 +11,7 @@ There are two ways of adding `blocks` in `emperor`, manually, and through the au
 
 ### Keplerian Block
 
-One parameterisation extensively used in the literature, corresponds to (P, K, \\(\phi\\), $e$, \\(\bar{\omega}\\)), representing the period, semi-amplitude, phase of pericentre passage, eccentricity and longitude of periastron, respectively \citep{exo_handbook}.
+One parameterisation extensively used in the literature, corresponds to (P, K, \\(\phi\\), $e$, \\(\bar{\omega}\\)), representing the period, semi-amplitude, phase of pericentre passage, eccentricity and longitude of periastron, respectively.
 
 Alternatively, [Hou et al.](https://arxiv.org/abs/1104.2612) propose an equivalent set (P, \\(K_c\\), \\(K_s\\), \\(e_c\\), \\(e_s\\)), where 
 
@@ -92,7 +92,7 @@ A low-pass filter to smooth the signal by removing correlated noise with the pre
 
 \\[R_{i,\mathrm{INS}} = \sum_{q}\Phi_{\mathrm{INS},q} \exp(\frac{-|t_{i-q}-t_i|}{\tau_{\mathrm{INS},q}}) \xi_{i-q,\mathrm{INS}}\\]
 
-With \\(\Phi_{\ins,q}\\) the Moving Average Coefficient, \\(\tau_{\ins,q}\\) the characteristic timescale (decay over time factor) and \\(\xi\\) the residuals. If \\(q=0\\), only white noise is modelled, and for \\(q \geq 1\\) higher orders of correlated noise can be captured.
+With \\(\Phi_{\mathrm{INS},q}\\) the Moving Average Coefficient, \\(\tau_{\mathrm{INS},q}\\) the characteristic timescale (decay over time factor) and \\(\xi\\) the residuals. If \\(q=0\\), only white noise is modelled, and for \\(q \geq 1\\) higher orders of correlated noise can be captured.
 
 The moving average customisation options are handled through a dictionary. To select if you want to use it per instrument or shared, rely on the `global` keyword, and for the order, `order`.
 
@@ -146,6 +146,41 @@ sim.my_kernel = {'terms':['RotationTerm'],
 The order of the parameters defined in my_kernel is important! It should match the parameter order in the terminal.
 
 Please refer to the excellent documentation of [celerite2](https://celerite2.readthedocs.io/en/latest/api/python/#model-building).
+
+For `reddemcee`, enable batch evaluation with:
+
+```python
+sim.engine_config['vectorised'] = True
+sim.engine_config['gp_solver'] = 'celerite'  # default: compiled solves
+sim.engine_config['gp_chunk_size'] = 1024   # maximum points per internal chunk
+```
+
+Supported additive Real, SHO, Matern-3/2, Rotation and GonzRotation kernels
+evaluate the RV mean, jitter and kernel coefficients over batches. The default
+uses celerite2's compiled factorisation and solve separately for each point,
+without rebuilding GP objects. An alternative, `gp_solver='numpy'`, batches the
+semiseparable solver across points with a recurrence over observations. For
+small per-temperature walker batches, the compiled solver is usually faster;
+benchmark your workload before switching. Both paths preserve the structured
+covariance algorithm and bound temporary storage with `gp_chunk_size`.
+
+Sampling computes the GP likelihood without predictions; the predictive model
+remains available for plotting. Unsupported custom kernel/model combinations
+retain scalar evaluation. Vectorised mode does not use a process pool.
+
+The GJ699 tutorial's 3SHO regression and full sampler comparison can be run from
+the repository root (with celerite2 installed):
+
+```sh
+python -m unittest discover -s tests -p 'test_vectorised_gp.py'
+python tests/run_gj699_3sho_benchmark.py --output /tmp/gj699-3sho --workers 8
+```
+
+The comparison uses the notebook's 149 observations and priors with
+`ntemps, nwalkers, nsweeps, nsteps = 11, 128, 500, 1`. It checks likelihood parity
+and times complete sampling runs for both batch solvers, scalar serial celerite,
+and scalar celerite with multiprocessing. Each run starts from the same walker
+positions and random state; roundoff can lead to different MCMC trajectories.
 
 
 ## Specs and Priors

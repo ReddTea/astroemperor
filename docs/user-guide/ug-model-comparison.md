@@ -35,7 +35,7 @@ On the other hand, `max` corresponds to:
 While `pass` always continues.
 
 
-For example, if we want to find Keplerian signals up to 5. We set the Evidence as comparison criteria, with a tolerance of 10. The \\(K_0\\) had a log Z value of -1338. Since \\(-1338 - -\inf > 10\\) passes.
+For example, if we want to find Keplerian signals up to 5. We set the Evidence as comparison criteria, with a tolerance of 10. The \\(K_0\\) had a log Z value of -1338. Since \\(-1338 - -\infty > 10\\) passes.
 The \\(K_1\\) run had an Evidence value of -901, the comparison \\(-901 - -1338 > 10\\) passes again. The \\(K_2\\) run had an Evidence value of -948, the comparison fails \\(-948 - -901 \not> 10\\), stopping the program. 
 
 ```python
@@ -62,7 +62,7 @@ sim.add_condition(['Amplitude 3', 'limits', [1, 10]])  # ~Uniform[40, 60]
 Each condition will be applied when that parameter comes to the table.
 
 
-The subsequent run can optionally employ the previous posterior as its prior. Notably, the exploration space won't be sliced around the solution; rather a new prior will be placed upon it. \emp\ includes two approaches for modelling the posterior of each parameter-- Kernel Density Estimation and Bayesian Gaussian Mixtures. Both methods are employed through custom objects built upon the `sklearn` library, accepting any native variables as an input dictionary.
+The subsequent run can optionally employ the previous posterior as its prior. Notably, the exploration space won't be sliced around the solution; rather a new prior will be placed upon it. `EMPEROR` includes two approaches for modelling the posterior of each parameter-- Kernel Density Estimation and Bayesian Gaussian Mixtures. Both methods are employed through custom objects built upon the `sklearn` library, accepting any native variables as an input dictionary.
 
 Options to constrain subsequent runs based on parameter uncertainties are also available. The available methods include constraining the next run's parameters around:
 
