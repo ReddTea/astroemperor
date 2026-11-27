@@ -1,0 +1,234 @@
+def _expanded_am_theta(theta):
+    theta = np.asarray(theta)
+    for index in A_:
+        theta = np.insert(theta, index, mod_fixed_[index])
+    return theta
+
+
+def dra_star_mas(ra2_deg, dec2_deg, ra1_deg, dec1_deg):
+    mean_dec = 0.5 * (dec1_deg + dec2_deg)
+    return (ra2_deg - ra1_deg) * np.cos(np.deg2rad(mean_dec)) * DEG2MAS
+
+
+def ddec_mas(dec2_deg, dec1_deg):
+    return (dec2_deg - dec1_deg) * DEG2MAS
+
+
+def thiele_innes(omega, Omega, sinI, cosI):
+    sinOM, cosOM = np.sin(Omega), np.cos(Omega)
+    sinom, cosom = np.sin(omega), np.cos(omega)
+    A = cosom * cosOM - sinom * sinOM * cosI
+    B = cosom * sinOM + sinom * cosOM * cosI
+    F = -sinom * cosOM - cosom * sinOM * cosI
+    G = -sinom * sinOM + cosom * cosOM * cosI
+    return A, B, F, G, sinom * sinI, cosom * sinI
+
+
+def calc_eta(*args, **kwargs):
+    return 0
+
+
+def calc_astro_new(theta, plx):
+    per, K, pha, ecc, omega, I, Omega = theta
+    sinI, cosI = np.sin(I), np.cos(I)
+    sqrt1_e2 = np.sqrt(1 - ecc**2)
+    M = 2 * np.pi / per * AM_ORBIT_ELAPSED + pha
+    E = kepler.solve(M, np.repeat(ecc, N_IAD))
+    f = 2 * np.arctan(np.sqrt((1 + ecc) / (1 - ecc)) * np.tan(E / 2))
+    A, B, F, G, C, H = thiele_innes(omega, Omega, sinI, cosI)
+    X, Y = np.cos(E) - ecc, sqrt1_e2 * np.sin(E)
+    VX, VY = -np.sin(f), np.cos(f) + ecc
+    alpha0 = K / sinI / PC_PER_KPC / AUYR2KMS
+    beta0 = per / DAY_PER_YEAR * (K / PC_PER_KPC / AUYR2KMS) * sqrt1_e2 / (2 * np.pi) / sinI
+    alpha, beta = alpha0 * plx, beta0 * plx
+    return np.array([
+        beta * (B * X + G * Y),
+        beta * (A * X + F * Y),
+        -beta * (C * X + H * Y) * plx / 206265e3,
+        alpha * (B * VX + G * VY),
+        alpha * (A * VX + F * VY),
+        alpha0 * (C * VX + H * VY) * AUYR2KMS,
+    ])
+
+
+def astrometry_iad_model(theta):
+    # Low-level prediction accepts the expanded parameter vector, as RV does.
+    model = np.zeros((6, N_IAD))
+    plx = AM_PLX_ref - theta[AM_OFFSET_SLICE][2]
+    for parameter_slice in AM_KEPLER_SLICES:
+        model += calc_astro_new(theta[parameter_slice], plx)
+    return model
+
+
+def fitted_reference_state(theta_am_off):
+    offsets = np.asarray(theta_am_off).copy()
+    offsets[0] = mas2deg(offsets[0]) / np.cos(np.deg2rad(AM_catalogs_obs_ref[1]))
+    offsets[1] = mas2deg(offsets[1])
+    return AM_catalogs_obs_ref - np.append(offsets, 0)
+
+
+def obs_lin_prop_PA(obs, epochs=None, ref_epoch=None):
+    epochs = AM_catalogs_times if epochs is None else np.atleast_1d(epochs)
+    ref_epoch = AM_ref_epoch_ if ref_epoch is None else ref_epoch
+    RA, DE, PLX, PMRA, PMDE, RV = obs
+    ra, de = np.deg2rad(RA), np.deg2rad(DE)
+    cosde, sinde = np.cos(de), np.sin(de)
+    cosra, sinra = np.cos(ra), np.sin(ra)
+    d = 1 / PLX
+    x, y, z = bl2xyz(de, ra) * d * PC_PER_KPC
+    vra, vde, vr = PMRA * d, PMDE * d, RV / AUYR2KMS
+    vx = vr * cosde * cosra - vde * sinde * cosra - vra * sinra
+    vy = vr * cosde * sinra - vde * sinde * sinra + vra * cosra
+    vz = vr * sinde + vde * cosde
+    factor = (epochs - ref_epoch) / (DAY_PER_YEAR * PC2AU)
+    x1, y1, z1 = x + vx * factor, y + vy * factor, z + vz * factor
+    de1, ra1 = xyz2bl_vec(x1, y1, z1)
+    d1 = np.sqrt(x1**2 + y1**2 + z1**2) * 1e-3
+    cosra1, sinra1 = np.cos(ra1), np.sin(ra1)
+    cosde1, sinde1 = np.cos(de1), np.sin(de1)
+    zeros, ones = np.zeros_like(cosra1), np.ones_like(cosra1)
+    rotz = np.array([[cosra1, sinra1, zeros], [-sinra1, cosra1, zeros],
+                     [zeros, zeros, ones]]).transpose(2, 0, 1)
+    roty = np.array([[cosde1, zeros, sinde1], [zeros, ones, zeros],
+                     [-sinde1, zeros, cosde1]]).transpose(2, 0, 1)
+    vequ = np.einsum('ijk,k->ij', np.matmul(roty, rotz), np.array([vx, vy, vz]))
+    return np.column_stack((np.rad2deg(ra1), np.rad2deg(de1), 1 / d1,
+                            vequ[:, 1] / d1, vequ[:, 2] / d1, vequ[:, 0] * AUYR2KMS))
+
+
+def model_barycenter(theta_am_off):
+    return obs_lin_prop_PA(fitted_reference_state(theta_am_off))
+
+
+def get_deltas_iad(bary, reference):
+    return np.array([
+        dra_star_mas(bary[0], bary[1], reference[0], reference[1]),
+        ddec_mas(bary[1], reference[1]),
+        bary[2] - reference[2], bary[3] - reference[3], bary[4] - reference[4],
+    ])
+
+
+def get_deltas_HIPP(bary):
+    return get_deltas_iad(bary, IAD_SOURCES['HIPP2']['reference'])
+
+
+def compute_abs_signal_hipp(epoch, bary):
+    source = IAD_SOURCES['HIPP2']
+    return _project_iad_residual(epoch, bary, source)
+
+
+def _project_iad_residual(epoch, bary, source):
+    delta = get_deltas_iad(bary, source['reference'])
+    data = source['data']
+    return (data['CPSI'].values * (epoch[0] + delta[0] + delta[3] * data['EPOCH'].values)
+            + data['SPSI'].values * (epoch[1] + delta[1] + delta[4] * data['EPOCH'].values)
+            + data['PARF'].values * delta[2])
+
+
+def _tangent_plane(ra, dec, ra0, dec0):
+    ra, dec, ra0, dec0 = map(np.deg2rad, (ra, dec, ra0, dec0))
+    da = ra - ra0
+    denominator = np.sin(dec0) * np.sin(dec) + np.cos(dec0) * np.cos(dec) * np.cos(da)
+    xi = np.cos(dec) * np.sin(da) / denominator
+    eta = (np.cos(dec0) * np.sin(dec) - np.sin(dec0) * np.cos(dec) * np.cos(da)) / denominator
+    return xi * (180 / np.pi) * MAS_PER_DEG, eta * (180 / np.pi) * MAS_PER_DEG
+
+
+def predict_iad(source, orbit, reference_state):
+    epoch = orbit[:, source['slice']]
+    if source['observation_kind'] == 'along_scan_position':
+        data = source['data']
+        bary = obs_lin_prop_PA(reference_state, epochs=data['BJD'].values)
+        origin = source['tangent_reference']
+        ra, dec = _tangent_plane(bary[:, 0], bary[:, 1], origin['ra'], origin['dec'])
+        # RES is centroid_pos_al in this mode: no five-parameter model was removed.
+        return (data['CPSI'].values * (ra + epoch[0])
+                + data['SPSI'].values * (dec + epoch[1])
+                + data['PARF'].values * (bary[:, 2] + epoch[2]))
+    bary = obs_lin_prop_PA(reference_state, epochs=[source['ref_epoch']])[0]
+    return _project_iad_residual(epoch, bary, source)
+
+
+def obs_lin_prop_simple(obs, times=None, ref_epoch=None):
+    times = time_iad_gost if times is None else np.asarray(times)
+    ref_epoch = AM_ref_epoch_ if ref_epoch is None else ref_epoch
+    RA, DEC, PLX, PMRA, PMDEC, RV = obs
+    dt = times - ref_epoch
+    decs = np.deg2rad(DEC) + PMDEC * dt / DAY_PER_YEAR / 206265e3
+    ras = np.deg2rad(RA) + PMRA * dt / DAY_PER_YEAR / np.cos(decs) / 206265e3
+    return np.column_stack((np.rad2deg(ras), np.rad2deg(decs),
+                            np.repeat(PLX, len(times)), np.repeat(PMRA, len(times)),
+                            np.repeat(PMDEC, len(times)), np.repeat(RV, len(times))))
+
+
+def get_deltas_GOST(bary, epoch):
+    dec = bary[1] + mas2deg(epoch[1])
+    dra = ((bary[0] - AM_PROJECTION_REFERENCE['ra']) * np.cos(np.deg2rad(dec))
+           * MAS_PER_DEG + epoch[0])
+    return np.array([dra, (dec - AM_PROJECTION_REFERENCE['dec']) * MAS_PER_DEG,
+                     bary[2] + epoch[2]])
+
+
+def compute_abs_signal_gost(epoch, bary):
+    dra, dec, plx = get_deltas_GOST(bary, epoch)
+    return SPSI_GOST_ * dra + CPSI_GOST_ * dec + PARF_GOST_ * plx
+
+
+def _prepare_gost_inputs(coord, barycenter):
+    epoch = coord[:3, SOURCE_SLICES['GOST']]
+    bary = obs_lin_prop_simple(barycenter[AM_iref_]).T[:3]
+    return compute_abs_signal_gost(epoch, bary)
+
+
+def gaussian_loglike_iid(residuals, var):
+    return -0.5 * (np.sum(residuals**2 / var + np.log(var)) + residuals.size * LOG_2PI)
+
+
+def gaussian_loglike_mvn(residuals, inv_cov, log_det_cov, jitter_sq=1.0):
+    if jitter_sq <= 0:
+        return -np.inf
+    quad = residuals @ inv_cov @ residuals / jitter_sq
+    return -0.5 * (quad + residuals.size * np.log(jitter_sq) + log_det_cov
+                   + residuals.size * LOG_2PI)
+
+
+def loglike_AM_components(theta, return_diagnostics=False):
+    theta = _expanded_am_theta(theta)
+    reference_state = fitted_reference_state(theta[AM_OFFSET_SLICE])
+    if reference_state[2] <= 0:
+        return {name: ({'loglike': -np.inf, 'chi2': np.inf, 'ndata': source['ndata'],
+                        'residuals': np.full(source['ndata'], np.nan)}
+                       if return_diagnostics else -np.inf)
+                for name, source in dict(IAD_SOURCES, **CATALOG_SOURCES).items()}
+    orbit = astrometry_iad_model(theta)
+    result = {}
+    for name, source in IAD_SOURCES.items():
+        residual = source['data']['RES'].values - predict_iad(source, orbit, reference_state)
+        jitter = theta[AM_JITTER_INDICES[name]]
+        # Optional AGIS excess noise is a fixed per-CCD variance contribution.
+        # SRES retains the original formal centroid error; fitted jitter is
+        # independent and is added exactly once at likelihood evaluation.
+        excess_noise = (source['data']['EXCESS_NOISE'].values
+                        if 'EXCESS_NOISE' in source['data'] else 0.0)
+        variance = source['data']['SRES'].values**2 + excess_noise**2 + jitter**2
+        ll = gaussian_loglike_iid(residual, variance)
+        result[name] = ({'loglike': float(ll), 'residuals': residual, 'variance': variance,
+                         'chi2': float(np.sum(residual**2 / variance)), 'ndata': residual.size}
+                        if return_diagnostics else float(ll))
+    if CATALOG_SOURCES:
+        abs_gost = _prepare_gost_inputs(orbit, obs_lin_prop_PA(reference_state))
+        scale = theta[AM_JITTER_INDICES['CATALOGUES']]**2
+        for name, source in CATALOG_SOURCES.items():
+            residual = source['observed'] - source['GSV'] @ abs_gost[source['mask']]
+            ll = gaussian_loglike_mvn(residual, source['inv_covariance'],
+                                      source['log_det_covariance'], jitter_sq=scale)
+            chi2 = residual @ source['inv_covariance'] @ residual / scale if scale > 0 else np.inf
+            result[name] = ({'loglike': float(ll), 'residuals': residual,
+                             'inv_covariance': source['inv_covariance'],
+                             'variance_scale': scale, 'chi2': float(chi2), 'ndata': 5}
+                            if return_diagnostics else float(ll))
+    return result
+
+
+def loglike_AM(theta):
+    return sum(loglike_AM_components(theta).values())
