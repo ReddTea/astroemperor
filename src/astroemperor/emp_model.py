@@ -10,7 +10,9 @@
 # **FIN  : Finish this
 
 import numpy as np
-from .qol_utils import get_support
+import pickle
+from pathlib import Path
+from .qol_utils import get_support, get_run_temp_directory, create_directory_structure
 from scipy.stats import norm
 
 class Parameter(object):
@@ -136,6 +138,8 @@ class Parameter_Block(object):
                 param.display_prior = f'~𝛿 (x - {param.value})'
             elif param.prior == 'Jeffreys':
                 param.display_prior = '~J ({}, {})'.format(*np.round(param.limits, 3))
+            elif param.prior == 'LogUniform':
+                param.display_prior = f'LogUniform {param.limits}'
 
             elif param.prior == 'Isotropic':
                 param.display_prior = '~I ({}, {})'.format(*np.round(param.limits, 3))
@@ -157,7 +161,8 @@ class Parameter_Block(object):
 
     def write_model(self, f):
         write_args = [getattr(self, a) for a in self.write_args]
-        f.write(open(get_support(f'models/{self.model_script}')).read().format(*write_args))
+        with open(get_support(f'models/{self.model_script}')) as template:
+            f.write('\n' + template.read().format(*write_args) + '\n')
 
 
     def get_attr(self, call):
@@ -214,6 +219,9 @@ class ReddModel(object):
         self.switch_RV = False
         self.switch_PM = False
         self.switch_AM = False
+        self.ndata_RV = 0
+        self.ndata_am = 0
+        self.ndata = 0
 
         self._init_blocks(bloques)
 
@@ -340,43 +348,23 @@ class ReddModel(object):
                                 }
 
     
-    def write_model(self, loc='.', tail=''):  # sourcery skip: remove-empty-nested-block, remove-redundant-if
-        saveloc = f'{loc}/temp/'
+    def write_model(self, loc=None, tail=''):  # sourcery skip: remove-empty-nested-block, remove-redundant-if
+        if loc is None:
+            loc = getattr(self, 'output_location', None)
+            if loc is None:
+                loc = create_directory_structure(
+                    getattr(self, 'target_name', 'model'),
+                    base_path=getattr(self, 'output_base', ''), k=self.kplan__)
+        self.output_location = Path(loc).resolve()
+        saveloc = str(get_run_temp_directory(loc)) + '/'
+        if self.output_location.name.startswith('k') and self.output_location.name[1:].isdigit():
+            tail = '_' + self.output_location.name + tail
 
         if self.switch_RV:
             self.data.to_csv(f'{saveloc}temp_data{tail}.csv')
         
-        if self.switch_AM:
-            self.AM_hg123.to_csv(f'{saveloc}temp_hg123{tail}.csv')
-            self.AM_hipp.to_csv(f'{saveloc}temp_hipp{tail}.csv')
-            self.AM_gost.to_csv(f'{saveloc}temp_gost{tail}.csv')
-            self.AM_astro.to_csv(f'{saveloc}temp_astro{tail}.csv')
-
-            for cat in self.AM_cats:
-                np.savetxt(f'{saveloc}temp_AM_GSV_{cat}.csv', self.AM_GSV[cat])
-
-
-
-            np.save(f'{saveloc}temp_AM_inv_COV{tail}', self.AM_inv_COV)
-            
-            #np.savetxt(f'{saveloc}temp_AM_inv_COV{tail}.csv', self.AM_inv_COV)
-            np.savetxt(f'{saveloc}temp_AM_log_det_COV{tail}.csv', self.AM_log_det_COV)
-
-
-            #np.array().to_csv()
-            #np.array(self.AM_log_det_COV).to_csv(f'{saveloc}temp_AM_log_det_COV{tail}.csv')
-            #np.savez(f'{saveloc}temp_AM_log_det_COV{tail}', **self.AM_log_det_COV)
-
-
-            self.data_AM['dead_gdr2'].to_csv(f'{saveloc}dead_gdr2{tail}.csv')
-            self.data_AM['dead_gdr3'].to_csv(f'{saveloc}dead_gdr3{tail}.csv')
-
-            np.save(f'{saveloc}temp_AM_mask_GDR2{tail}', self.mask_GDR2)
-            np.save(f'{saveloc}temp_AM_mask_GDR3{tail}', self.mask_GDR3)
-
-
-
-            # TODO: rel
+        if self.switch_AM and not self.joint_astrometry:
+            self._save_data_AM(saveloc, tail)
 
         fname = f'{saveloc}temp_model_{self.model_script_no}{tail}.py'
 
@@ -385,7 +373,9 @@ class ReddModel(object):
             if self.switch_RV:
                 self._write_data_RV(f, saveloc, tail)
 
-            if self.switch_AM:
+            if self.joint_astrometry:
+                self._write_joint_astrometry(f, saveloc, tail)
+            elif self.switch_AM:
                self._write_data_AM(f, saveloc, tail)
 
             if self.switch_PM:
@@ -405,7 +395,7 @@ class ReddModel(object):
                 self._write_model_RV(f, model_func_name)
                 self._write_model_RV_GP(f)
 
-            if self.switch_AM:
+            if self.switch_AM and not self.joint_astrometry:
                 self._write_model_AM(f)
 
 
@@ -416,7 +406,7 @@ class ReddModel(object):
     def _write_data_RV(self, f, saveloc, tail):
         f.write(f'''
 # BEGIN WRITE_DATA_RV FROM MODEL
-my_data = pd.read_csv('{saveloc}temp_data{tail}.csv', index_col=0)
+my_data = pd.read_csv({(saveloc + 'temp_data' + tail + '.csv')!r}, index_col=0)
 
 X_ = my_data['BJD'].values
 Y_ = my_data['RV'].values
@@ -620,92 +610,192 @@ common_t = {self.common_t}
 ''')
 
 
+    def _save_data_AM(self, saveloc, tail):
+        import json
+        import os
+
+        def metadata_value(value):
+            if isinstance(value, np.generic):
+                return value.item()
+            if isinstance(value, np.ndarray):
+                return metadata_value(value.tolist())
+            if isinstance(value, dict):
+                return {key: metadata_value(item) for key, item in value.items()}
+            if isinstance(value, (tuple, list)):
+                return [metadata_value(item) for item in value]
+            if isinstance(value, os.PathLike):
+                return os.fspath(value)
+            return value
+
+        def reference_values(solution):
+            return [float(solution[key]) for key in ('ra', 'dec', 'parallax', 'pmra', 'pmdec')] + [
+                float(solution.get('radial_velocity', 0.0))]
+
+        fit = self.data_AM['fit_reference']
+        metadata = {
+            'fit_values': reference_values(fit), 'fit_epoch': float(fit['ref_epoch']),
+            'reference_rows': [], 'reference_names': [], 'iad_sources': {},
+            'catalog_sources': {}, 'common_t': float(self.common_t),
+            'orbit_time_scale': self.data_AM.get('orbit_time_scale', 'tcb'),
+            'projection_reference': self.data_AM.get('projection_reference') or {
+                'ra': float(fit['ra']), 'dec': float(fit['dec'])},
+            'perspective_rv_assumed_zero': 'radial_velocity' not in fit,
+        }
+        for name in ('HIPP2', 'GDR2', 'GDR3', 'GDR4'):
+            if name in self.data_AM['reference_solutions']:
+                solution = self.data_AM['reference_solutions'][name]
+                metadata['reference_names'].append(name)
+                metadata['reference_rows'].append([float(solution['ref_epoch'])] + reference_values(solution))
+        fit_name = self.data_AM.get('fit_reference_name')
+        if fit_name in metadata['reference_names']:
+            metadata['fit_index'] = metadata['reference_names'].index(fit_name)
+        else:
+            metadata['fit_index'] = len(metadata['reference_rows'])
+            metadata['reference_names'].append('FIT_REFERENCE')
+            metadata['reference_rows'].append([metadata['fit_epoch']] + metadata['fit_values'])
+
+        if not self.AM_hg123.empty:
+            self.AM_hg123.to_csv(f'{saveloc}temp_hg123{tail}.csv')
+        for name, source in self.data_AM['iad_sources'].items():
+            filename = f'temp_{"hipp" if name == "HIPP2" else "gdr4"}{tail}.csv'
+            source['data'].to_csv(saveloc + filename)
+            solution = source.get('reduction_reference')
+            metadata['iad_sources'][name] = {
+                'filename': filename, 'observation_kind': source.get('observation_kind', 'residual'),
+                'reference': reference_values(solution) if solution else None,
+                'ref_epoch': float(solution['ref_epoch']) if solution else None,
+                'tangent_reference': source.get('tangent_reference'),
+                'epoch_origin': float(source['epoch_origin']),
+                'ndata': len(source['data']),
+            }
+            description = metadata['iad_sources'][name]
+            # Preserve the raw reader's identity, preparation and plotting
+            # choices without copying its audit dataframes into every worker.
+            for key in ('input_format', 'input_filename', 'input_path', 'source_id',
+                        'time_scale', 'display_binning', 'processing',
+                        'quality_filters', 'provenance'):
+                if key in source:
+                    description[key] = metadata_value(source[key])
+            # Gaia IDs and nanosecond counters can exceed float64's exact
+            # integer range. Keep their original integer dtype on CSV reload.
+            description['integer_dtypes'] = {
+                column: str(source['data'][column].dtype)
+                for column in ('IORB', 'source_id', 'transit_id', 'solution_id',
+                               'obs_time_tcb')
+                if column in source['data']
+                and pd.api.types.is_integer_dtype(source['data'][column].dtype)}
+        if self.AM_cats:
+            self.AM_gost.to_csv(f'{saveloc}temp_gost{tail}.csv')
+            self.AM_astro.to_csv(f'{saveloc}temp_astro{tail}.csv')
+            np.save(f'{saveloc}temp_AM_inv_COV{tail}', self.AM_inv_COV)
+            np.savetxt(f'{saveloc}temp_AM_log_det_COV{tail}.csv', self.AM_log_det_COV)
+        for name, source in self.data_AM['catalog_sources'].items():
+            filename = f'temp_AM_catalog_{name}{tail}.npz'
+            np.savez(saveloc + filename, observed=source['observed'], mask=source['mask'],
+                     covariance=source['covariance'], inv_covariance=source['inv_covariance'],
+                     log_det_covariance=source['log_det_covariance'], GSV=source['GSV'])
+            metadata['catalog_sources'][name] = {
+                'filename': filename, 'epoch': float(source['epoch']),
+                'row': int(source['row']), 'cov_idx': int(source['cov_idx']), 'ndata': 5,
+            }
+        # The metadata contains only normalized values required by the model.
+        metadata['projection_reference'] = {
+            key: float(value) for key, value in metadata['projection_reference'].items()
+            if key in ('ra', 'dec', 'tangent_dec')}
+        with open(f'{saveloc}temp_AM_metadata{tail}.json', 'w') as stream:
+            json.dump(metadata, stream, allow_nan=False)
+
     def _write_data_AM(self, f, saveloc, tail):
-        f.write(open(get_support('astrometry/constants.scr')).read())
-        
-        f.write(f'''       
-
-# BEGIN WRITE_DATA_AM FROM MODEL
-data_hg123 = pd.read_csv('{saveloc}temp_hg123{tail}.csv', index_col=0)
-data_iad_hipp = pd.read_csv('{saveloc}temp_hipp{tail}.csv', index_col=0)
-data_iad_gost = pd.read_csv('{saveloc}temp_gost{tail}.csv', index_col=0)
-AM_astro_gost = pd.read_csv('{saveloc}temp_astro{tail}.csv', index_col=0)
-#data_relast = pd.read_csv('{saveloc}temp_relast{tail}.csv')
-
-# LOAD COV MATRIX
-AM_GSV = dict([
-    ('GDR2', np.loadtxt('{saveloc}temp_AM_GSV_GDR2.csv')),
-    ('GDR3', np.loadtxt('{saveloc}temp_AM_GSV_GDR3.csv')),
-])
-
-AM_inv_COV = np.load('{saveloc}temp_AM_inv_COV{tail}.npy')
-AM_log_det_COV = np.loadtxt('{saveloc}temp_AM_log_det_COV{tail}.csv')
-
-
-# Define catalogs and reference index
-AM_cats_ = {self.AM_cats}
-AM_iref_ = -1  # Reference index pointing to GDR3 data
-
-
-# TODO: Do this in datawrapper
-# Extract necessary columns from data_hg123
-columns_to_extract = ['ref_epoch', 'ra', 'dec', 'parallax', 'pmra', 'pmdec', 'radial_velocity']
-AM_catalogs_ = data_hg123[columns_to_extract].values
-
-# Extract time and observation arrays
-AM_catalogs_times = AM_catalogs_[:, 0]  # all times
-AM_ref_epoch_ = AM_catalogs_times[AM_iref_]
-AM_catalogs_times_refed = AM_catalogs_times - AM_ref_epoch_  # all times
-AM_catalogs_obs_ref = AM_catalogs_[AM_iref_, 1:]  # time excluded
-
-AM_PLX_ref  = AM_catalogs_[:, 3][AM_iref_]  # parallax at RefEpoch
-
-
-# IAD
-
-# hipparcos
-time_iad_hipp = data_iad_hipp['BJD'].values
-
-# gost
-time_iad_gost = data_iad_gost['BJD'].values
-time_iad_gost_refed = time_iad_gost - AM_ref_epoch_
-
-# combine
-time_iad_all = np.concatenate([time_iad_hipp, time_iad_gost])
-
-# Prepare data
-CPSI_HIPP_ = data_iad_hipp['CPSI'].values
-SPSI_HIPP_ = data_iad_hipp['SPSI'].values
-EPOCH_HIPP_ = data_iad_hipp['EPOCH'].values
-PARF_HIPP_ = data_iad_hipp['PARF'].values
-RES_HIPP_ = data_iad_hipp['RES'].values
-SRES_HIPP_ = data_iad_hipp['SRES'].values
-
-CPSI_GOST_ = data_iad_gost['CPSI'].values
-SPSI_GOST_ = data_iad_gost['SPSI'].values
-PARF_GOST_ = data_iad_gost['parf'].values
-
-
-
-
-# Astrometry and other constants
-
-N_HIPP = len(time_iad_hipp)
-N_GOST = len(time_iad_gost)
+        with open(get_support('astrometry/constants.scr')) as stream:
+            f.write(stream.read())
+        f.write(f'''
+import json
+from astroemperor.joint_astrometry import elapsed_in_scale
+with open({(saveloc + 'temp_AM_metadata' + tail + '.json')!r}) as _metadata_file:
+    AM_METADATA = json.load(_metadata_file)
+_AM_DATA_PATH = {saveloc!r}
+AM_cats_ = list(AM_METADATA['catalog_sources'])
+AM_catalogs_ = np.asarray(AM_METADATA['reference_rows'], dtype=float)
+AM_iref_ = AM_METADATA['fit_index']
+AM_catalogs_times = AM_catalogs_[:, 0]
+AM_ref_epoch_ = AM_METADATA['fit_epoch']
+AM_catalogs_times_refed = AM_catalogs_times - AM_ref_epoch_
+AM_catalogs_obs_ref = np.asarray(AM_METADATA['fit_values'], dtype=float)
+AM_PLX_ref = AM_catalogs_obs_ref[2]
+AM_PROJECTION_REFERENCE = AM_METADATA['projection_reference']
+common_t = AM_METADATA['common_t']
+AM_ORBIT_TIME_SCALE = AM_METADATA.get('orbit_time_scale', 'tcb')
+IAD_SOURCES = {{}}
+CATALOG_SOURCES = {{}}
+SOURCE_SLICES = {{}}
+_time_parts = []
+_orbit_parts = []
+_time_offset = 0
+for _name, _description in AM_METADATA['iad_sources'].items():
+    _source = dict(_description)
+    _source['data'] = pd.read_csv(_AM_DATA_PATH + _source['filename'], index_col=0,
+                                  dtype=_source.get('integer_dtypes', {{}}))
+    _times = _source['data']['BJD'].values
+    _source['slice'] = SOURCE_SLICES[_name] = slice(_time_offset, _time_offset + len(_times))
+    _time_parts.append(_times)
+    _orbit_parts.append(elapsed_in_scale(_times, common_t, AM_ORBIT_TIME_SCALE,
+                                        _source.get('time_scale', 'tcb')))
+    _time_offset += len(_times)
+    if _source['reference'] is not None:
+        _source['reference'] = np.asarray(_source['reference'], dtype=float)
+    IAD_SOURCES[_name] = _source
+for _name, _description in AM_METADATA['catalog_sources'].items():
+    _source = dict(_description)
+    with np.load(_AM_DATA_PATH + _source['filename']) as _catalog_file:
+        _source.update({{key: _catalog_file[key].copy() for key in _catalog_file.files}})
+    _source['log_det_covariance'] = float(_source['log_det_covariance'])
+    CATALOG_SOURCES[_name] = _source
+data_iad_gost = (pd.read_csv(_AM_DATA_PATH + 'temp_gost{tail}.csv', index_col=0)
+                 if CATALOG_SOURCES else pd.DataFrame(columns=['BJD', 'CPSI', 'SPSI', 'parf']))
+time_iad_gost = data_iad_gost['BJD'].to_numpy(dtype=float)
+if CATALOG_SOURCES:
+    SOURCE_SLICES['GOST'] = slice(_time_offset, _time_offset + len(time_iad_gost))
+    _time_parts.append(time_iad_gost)
+    _orbit_parts.append(elapsed_in_scale(time_iad_gost, common_t, AM_ORBIT_TIME_SCALE))
+time_iad_all = np.concatenate(_time_parts)
+AM_ORBIT_ELAPSED = np.concatenate(_orbit_parts)
 N_IAD = len(time_iad_all)
-
-mask_GDR2 = np.load('{saveloc}temp_AM_mask_GDR2{tail}.npy')
-mask_GDR3 = np.load('{saveloc}temp_AM_mask_GDR3{tail}.npy')
-
-# Prepare a Gaia loop descriptor
-GAIA_CATS = dict(GDR2=dict(mask=mask_GDR2, row=0, cov_idx=1),
-                 GDR3=dict(mask=mask_GDR3, row=1, cov_idx=2),
-                 )
-
-
-common_t = {self.common_t}
-
+N_GOST = len(time_iad_gost)
+_empty_iad = pd.DataFrame(columns=['BJD', 'IORB', 'EPOCH', 'PARF', 'CPSI', 'SPSI', 'RES', 'SRES'])
+data_iad_hipp = IAD_SOURCES['HIPP2']['data'] if 'HIPP2' in IAD_SOURCES else _empty_iad.copy()
+data_iad_gdr4 = IAD_SOURCES['GDR4']['data'] if 'GDR4' in IAD_SOURCES else _empty_iad.copy()
+N_HIPP, N_GDR4 = len(data_iad_hipp), len(data_iad_gdr4)
+time_iad_hipp = data_iad_hipp['BJD'].to_numpy(dtype=float)
+time_iad_gost_refed = time_iad_gost - AM_ref_epoch_
+CPSI_HIPP_ = data_iad_hipp['CPSI'].to_numpy(dtype=float)
+SPSI_HIPP_ = data_iad_hipp['SPSI'].to_numpy(dtype=float)
+EPOCH_HIPP_ = data_iad_hipp['EPOCH'].to_numpy(dtype=float)
+PARF_HIPP_ = data_iad_hipp['PARF'].to_numpy(dtype=float)
+RES_HIPP_ = data_iad_hipp['RES'].to_numpy(dtype=float)
+SRES_HIPP_ = data_iad_hipp['SRES'].to_numpy(dtype=float)
+CPSI_GOST_ = data_iad_gost['CPSI'].to_numpy(dtype=float)
+SPSI_GOST_ = data_iad_gost['SPSI'].to_numpy(dtype=float)
+PARF_GOST_ = data_iad_gost['parf'].to_numpy(dtype=float)
+AM_GSV = {{name: source['GSV'] for name, source in CATALOG_SOURCES.items()}}
+GAIA_CATS = {{name: {{'mask': source['mask'], 'row': source['row'], 'cov_idx': source['cov_idx']}}
+             for name, source in CATALOG_SOURCES.items()}}
+mask_GDR2 = CATALOG_SOURCES['GDR2']['mask'] if 'GDR2' in CATALOG_SOURCES else np.zeros(N_GOST, dtype=bool)
+mask_GDR3 = CATALOG_SOURCES['GDR3']['mask'] if 'GDR3' in CATALOG_SOURCES else np.zeros(N_GOST, dtype=bool)
+if CATALOG_SOURCES:
+    AM_astro_gost = pd.read_csv(_AM_DATA_PATH + 'temp_astro{tail}.csv', index_col=0)
+    AM_inv_COV = np.load(_AM_DATA_PATH + 'temp_AM_inv_COV{tail}.npy')
+    AM_log_det_COV = np.atleast_1d(np.loadtxt(_AM_DATA_PATH + 'temp_AM_log_det_COV{tail}.csv'))
+else:
+    AM_astro_gost = pd.DataFrame()
+    AM_inv_COV = np.empty((0, 5, 5))
+    AM_log_det_COV = np.empty(0)
 ''')
+        if not self.AM_hg123.empty:
+            f.write(f"data_hg123 = pd.read_csv({(saveloc + 'temp_hg123' + tail + '.csv')!r}, index_col=0)\n")
+        else:
+            f.write("data_hg123 = pd.DataFrame(AM_catalogs_, columns=['ref_epoch', 'ra', 'dec', 'parallax', 'pmra', 'pmdec', 'radial_velocity'])\n")
+
+
 
 
 
@@ -713,15 +803,22 @@ common_t = {self.common_t}
         f.write(f'''
 
 def {model_func_name}(theta):
-    for a in A_:
-        theta = np.insert(theta, a, mod_fixed_[a])
+    if len(theta) != len(mod_fixed_):
+        for a in A_:
+            theta = np.insert(theta, a, mod_fixed_[a])
 
     model0 = np.zeros(ndat)
     err20 = YERR_ ** 2
 ''')
 
+        if self.joint_astrometry:
+            f.write('    model0 += joint_astrometry.rv_barycentric(theta, joint_rv_times)\n')
+
         for b in self:
             if b.type_ == 'Keplerian':
+                if self.joint_astrometry:
+                    f.write(f'    model0 += orbital_rv(theta[{b.slice!r}], joint_rv_times)\n')
+                    continue
                 #f.write(open(get_support(f'models/{b.model_script}')).read().format(b.slice))
                 b.write_model(f)
 
@@ -788,25 +885,17 @@ def {model_func_name}(theta):
 
 
     def _write_model_RV_GP(self, f):
-        # TODO: we don't need to return gp.predict in my_model func for the mcmc run
-        # TODO: we just need it for plots and models. kw?
-        # TODO: temp_kernel name should have run number
         if not self.switch_RV_celerite:
             return
         f.write('''
 
 ''')
-        kernel_file0 = open('temp_kernel00', 'r')
-        kernel_string0 = kernel_file0.read()
-        kernel_file0.close()
-
-        kernel_file1 = open('temp_kernel01', 'r')
-        kernel_string1 = kernel_file1.read()
-        kernel_file1.close()
-
         if self.switch_plot:
             f.write(open(get_support('kernels/00plot.kernel')).read())
         else:
+            kernel_string0, kernel_string1 = (
+                Path(filename).read_text() for filename in self.temp_kernels
+            )
             f.write(open(get_support('kernels/00.kernel')).read().format(kernel_string0,
                                                                         kernel_string1,
                                                                         self.rv_gp_slice))
@@ -1236,453 +1325,61 @@ def loglike_AM(theta):
 ''')
 
 
-    def _write_model_AM(self, f):
-        if self.data_AM['AM_cata']:
-            for b in self:
-                if b.type_ == 'AstrometryOffset':
-                    # helpers
-                    if True:
-                        f.write('''
-# HIPP HELPERS
-
-def dra_star_mas(ra2_deg, dec2_deg, ra1_deg, dec1_deg):
-    """Δα* in mas using the mean-dec cosine factor."""
-    mean_dec = 0.5*(dec1_deg + dec2_deg)
-    dra = (ra2_deg - ra1_deg) * np.cos(np.deg2rad(mean_dec)) * DEG2MAS
-    return dra
-
-def ddec_mas(dec2_deg, dec1_deg):
-    return (dec2_deg - dec1_deg) * DEG2MAS
-                                
-
-# General Helpers
-
-def thiele_innes(omega, Omega, sinI, cosI):
-    sinOM, cosOM = np.sin(Omega), np.cos(Omega)
-    sinom, cosom = np.sin(omega), np.cos(omega)
-
-    A = (cosom * cosOM
-         - sinom * sinOM * cosI)
-    B = (cosom * sinOM
-         + sinom * cosOM * cosI)
-
-    F = (-sinom * cosOM
-         - cosom * sinOM * cosI)
-    G = (-sinom * sinOM
-         + cosom * cosOM * cosI)
-
-    # these are negative in Catanzarite 2010    
-    C = sinom * sinI
-    H = cosom * sinI
-    return A, B, F, G, C, H
-
-
-def calc_eta(m1, mlow_m22=0, mup_m22=99, mrl_m22=None):
-    # http://www.pas.rochester.edu/~emamajek/EEM_dwarf_UBVIJHK_colors_Teff.txt
-    #m2 = 0.76
-    eta = 0
-    #if (m1>mlow_m22) and (m1<mup_m22) and (m2>mlow_m22) and (m2<mup_m22):
-    #    f = mrl_m22
-    #    dg = f(m2)-f(m1)
-    #    eta = (1+m1/m2)/(10**(0.4*dg)-m1/m2)
-    return eta
-
-
-                            
-''')
-                    # ASTROMETRY IAD PER MODEL
-                    if True:
-                        f.write(f'''
-
-def astrometry_iad_model(theta):
-    model = np.zeros((6, N_IAD))
-                                
-    theta_am_off = theta[{b.slice}]
-    plx0 = AM_PLX_ref - theta_am_off[2]
-
-''')
-                        
-
-                        for bsub in self:
-                            if bsub.type_ == 'Keplerian':
-                                f.write(f'''
-    model += calc_astro_new(theta[{bsub.slice}], plx0)
-''')
-
-                        f.write('''
-    return model
-
-
-''')
-
-                    # calc_astro_new
-                    if True:
-                        f.write(f'''
-def calc_astro_new(theta, plx):
-    per, K, pha, ecc, omega, I, Omega = theta
-
-    # Precompute constants
-    sinI, cosI = np.sin(I), np.cos(I)
-    sqrt1_e2 = np.sqrt(1 - ecc**2)
-
-    # Mean anomaly
-    #freq = two_pi / per
-    freq = 2. * np.pi / per
-    M = freq * (time_iad_all - common_t) + pha
-
-    # Solve Kepler's equation
-    E = kepler.solve(M, np.repeat(ecc, N_IAD))
-    f = (np.arctan(((1. + ecc) ** 0.5 / (1. - ecc) ** 0.5) * np.tan(E / 2.)) * 2.)
-
-    # Thiele-Innes constants
-    A, B, F, G, C, H = thiele_innes(omega, Omega, sinI, cosI)
-
-    # Orbit in the orbital plane
-    X = np.cos(E) - ecc
-    Y = sqrt1_e2 * np.sin(E)
-
-    # Velocity components in the orbital plane
-    VX = -np.sin(f)
-    VY = np.cos(f) + ecc
-
-    # Auxiliary constants
-    alpha0 = K/sinI/PC_PER_KPC/AUYR2KMS  # au/yr
-    beta0 = per/DAY_PER_YEAR*(K/PC_PER_KPC/AUYR2KMS)*sqrt1_e2/(2*np.pi)/sinI  # au
-    # TODO: define alpha and beta as negative for \Omega = \Omega + \pi
-    # TODO: we want it positive!
-    alpha = alpha0 * plx
-    beta = beta0 * plx  # mas
-
-    # Sky plane coordinates
-    rasP = beta * (B*X + G*Y)
-    decP = beta * (A*X + F*Y)
-    plxP =-beta * (C*X + H*Y) * plx/206265e3  # parallax change
-
-    # Proper motions
-    pmrasP = alpha * (B*VX + G*VY)
-    pmdecP = alpha * (A*VX + F*VY)
-    rv = alpha0 * (C*VX + H*VY)  # km/s
-
-    # Photocentric motion correction (if eta != 0)
-    #sma, mp = cps(per, K, ecc)
-    #mp /= sinI
-    eta = 0  #calc_eta(mp)
-    if eta != 0:
-        xi = 1 / (eta + 1)
-        rasP *= xi
-        decP *= xi
-        plxP *= xi
-        pmrasP *= xi
-        pmdecP *= xi
-
-    # mas | mas/yr
-    return np.array([rasP, decP, plxP, pmrasP, pmdecP, rv*AUYR2KMS])
-                                
-''')  
-                    
-                    # AstroDiff, deltas, compute_abs_signal
-                    if True:
-                        f.write(f'''
-def AstroDiff_HIPP(obs2):
-    # obs1, obs2: ra[deg], dec[deg], parallax [mas], pmra [mas/yr], pmdec [mas/yr], rv [km/s]
-    ref_obs = AM_catalogs_[0, 1:]  # Flag, 0 for hipp
-
-    dobs = obs2 - ref_obs
-    dobs[:2] = dobs[:2] * MAS_PER_DEG  # deg2mas
-    dobs[0] = dobs[0] * np.cos(np.deg2rad((ref_obs[1] + obs2[1])*0.5))
-
-    return dobs
-
-
-def AstroDiff_GOST(obs1, obs2):
-    # Get reference observation
-    ref_ra = AM_catalogs_obs_ref[0]
-    ref_dec = AM_catalogs_obs_ref[1]
-
-    # Update declination and right ascension
-    dec = obs1[:, 1] + mas2deg(obs2[1, :])  # degrees
-    dec_rad = np.deg2rad(dec)
-    cos_dec = np.cos(dec_rad)
-
-    dra = ((obs1[:, 0] - ref_ra) * cos_dec * MAS_PER_DEG) + obs2[0, :]  # mas
-    ddec = (dec - ref_dec) * MAS_PER_DEG  # mas
-    dplx = obs1[:, 2] + obs2[2, :]
-    return [dra, ddec, dplx]
-
-
-
-def get_deltas_HIPP(bary):
-    FLAG = 0  # flag
-    ref_ra, ref_dec, ref_plx_mas, ref_pmra, ref_pmde = AM_catalogs_[FLAG, 1:-1]
-
-    dra  = dra_star_mas(bary[0], bary[1], ref_ra, ref_dec)
-    dde  = ddec_mas(bary[1], ref_dec)
-
-    # Proper motions (mas/yr) – difference between model and reference (or model-only if desired)
-    dplx = (bary[2] - ref_plx_mas)  # already in mas, keep as is
-    dpmra = (bary[3] - ref_pmra)
-    dpmde = (bary[4] - ref_pmde)
-
-    return np.array([dra, dde, dplx, dpmra, dpmde])
-
-
-def get_deltas_GOST(bary, epoch):
-    FLAG = 2  # flag, THE REFERENCE
-    ref_ra, ref_dec = AM_catalogs_[FLAG, 1:3]
-
-    # Update declination and right ascension
-    dec = bary[1] + mas2deg(epoch[1, :])  # degrees
-    dec_rad = np.deg2rad(dec)
-    cos_dec = np.cos(dec_rad)
-    dra = ((bary[0] - ref_ra) * cos_dec * MAS_PER_DEG) + epoch[0, :]  # mas
-    ddec = (dec - ref_dec) * MAS_PER_DEG  # mas
-
-    # Proper motions (mas/yr) – difference between model and reference (or model-only if desired)
-    dplx = bary[2] + epoch[2, :]
-    return np.array([dra, ddec, dplx])
-
-
-
-
-def compute_abs_signal_hipp(epoch, bary):
-    # 1) get state,epoch and bary
-    dra0, dde0 = epoch[0], epoch[1]
-    dplx0, dpmra0, dpmde0 = np.zeros(N_HIPP), np.zeros(N_HIPP), np.zeros(N_HIPP)
-
-
-    # 2) compute deltas
-    deltas = get_deltas_HIPP(bary)
-
-    dra0 += deltas[0]  # ar
-    dde0 += deltas[1]  # ar
-    dplx0 += deltas[2]  # sing
-    dpmra0 += deltas[3]
-    dpmde0 += deltas[4]
-
-
-    # 3) project onto along-scan
-    dabs_new0 = (CPSI_HIPP_ * (dra0 + dpmra0 * EPOCH_HIPP_) +
-                SPSI_HIPP_ * (dde0 + dpmde0 * EPOCH_HIPP_) +
-                PARF_HIPP_ * dplx0)
-
-    return dabs_new0
-
-
-def compute_abs_signal_gost(epoch_, bary):
-    # 1) get state,epoch and bary
-    init_pos = epoch_#.copy()
-
-    # 2) compute deltas
-    deltas = get_deltas_GOST(bary, init_pos)
-    init_pos = deltas
-
-    dra0, dde0, dplx0 = init_pos
-    # 3) project onto along-scan
-    
-    dabs_new0 = (SPSI_GOST_ * (dra0) +
-                 CPSI_GOST_ * (dde0) +
-                 PARF_GOST_ * dplx0)
-
-    return dabs_new0
-
-                                
-''')
-
-                    # barycenter, obs_lin_propag
-                    if True:
-                        f.write(f'''
-def model_barycenter(theta):
-    #Uses AM_catalogs_obs_ref
-    # theta_am
-    theta0 = theta.copy()
-    dec_ref = AM_catalogs_obs_ref[1]
-    theta0[0] = mas2deg(theta0[0])/np.cos(np.deg2rad(dec_ref))
-    theta0[1] = mas2deg(theta0[1])
-
-    theta0 = np.append(theta0, 0)
-    
-    obs = AM_catalogs_obs_ref - theta0
-    
-    return obs_lin_prop_PA(obs)   
-
-                            
-def obs_lin_prop_PA(obs):
-    
-    #Uses AM_catalogs_times_refed
-    
-    RA, DE, PLX, PMRA, PMDE, RV = obs
-    ra = np.deg2rad(RA)
-    de = np.deg2rad(DE)
-    plx = PLX
-    pmra = PMRA
-    pmde = PMDE
-    rv = RV
-
-    cosde, sinde = np.cos(de), np.sin(de)
-    cosra, sinra = np.cos(ra), np.sin(ra)
-
-    d = 1 / plx  # kpc
-    x, y, z = bl2xyz(de, ra) * d * PC_PER_KPC  # pc
-    vra = pmra * d
-    vde = pmde * d
-    
-    vr = rv/AUYR2KMS  # au/yr
-    vx_equ = vr*cosde*cosra - vde*sinde*cosra - vra*sinra  # note: vr is positive if the star is moving away from the Sun
-    vy_equ = vr*cosde*sinra - vde*sinde*sinra + vra*cosra
-    vz_equ = vr*sinde + vde*cosde
-
-    # Compute positions at all times
-    time_factor = AM_catalogs_times_refed / (DAY_PER_YEAR * PC2AU)   
-    x1 = x + vx_equ * time_factor
-    y1 = y + vy_equ * time_factor
-    z1 = z + vz_equ * time_factor
-    
-    # Convert positions back to observables
-    de1_rad, ra1_rad = xyz2bl_vec(x1,y1,z1)  # rad
-    d1 = np.sqrt(x1**2 + y1**2 + z1**2)*1e-3  # kpc
-
-    ra1 = np.rad2deg(ra1_rad)  # degrees
-    de1 = np.rad2deg(de1_rad)  # degrees
-
-    # Prepare rotation matrices
-    cosra1, sinra1 = np.cos(ra1_rad), np.sin(ra1_rad)
-    cosde1, sinde1 = np.cos(de1_rad), np.sin(de1_rad)
-
-
-    # Initial velocity vector
-    vv = np.array([vx_equ, vy_equ, vz_equ])
-    
-    # Build rotation matrices
-    zeros = np.zeros_like(cosra1)
-    ones = np.ones_like(cosra1)
-
-    # Rotation around the z-axis
-    rotz = np.array([
-        [cosra1, sinra1, zeros],
-        [-sinra1, cosra1, zeros],
-        [zeros, zeros, ones]
-    ]).transpose(2, 0, 1)  # Shape: (n, 3, 3)
-
-    # Rotation around the y-axis
-    roty = np.array([
-        [cosde1, zeros, sinde1],
-        [zeros, ones, zeros],
-        [-sinde1, zeros, cosde1]
-    ]).transpose(2, 0, 1)  # Shape: (n, 3, 3)
-
-    # Combine rotations for each time step
-    rot = np.matmul(roty, rotz)  # Shape: (n, 3, 3)
-
-    # Apply rotations to the velocity vector
-    vequ = np.einsum('ijk,k->ij', rot, vv)
-
-    pmra1 = vequ[:, 1] / d1  # mas/yr
-    pmde1 = vequ[:, 2] / d1  # mas/yr
-    rv1 = vequ[:, 0] * AUYR2KMS
-
-    out0 = np.column_stack((ra1, de1, 1 / d1, pmra1, pmde1, rv1))
-    return out0
-
-    
-def obs_lin_prop_simple(obs):
-    RA, DEC, PLX, PMRA, PMDEC, RV = obs
-    ra = np.deg2rad(RA)
-    dec = np.deg2rad(DEC)
-    plx = PLX
-    pmra = PMRA
-    pmdec = PMDEC
-    rv = RV
-    
-    decs = dec + pmdec*time_iad_gost_refed/DAY_PER_YEAR/206265e3  # rad
-    ras = ra + pmra*time_iad_gost_refed/DAY_PER_YEAR/np.cos(decs)/206265e3  # rad
-    out0 = np.array([np.rad2deg(ras),
-                     np.rad2deg(decs),
-                     np.repeat(plx, N_GOST),
-                     np.repeat(pmra, N_GOST),
-                     np.repeat(pmdec, N_GOST),
-                     np.repeat(rv, N_GOST)]).T
-                            
-    return out0
-                            
-
-''')
-
-                    # likelihoods
-                    if True:
-                        f.write(f'''
-def gaussian_loglike_iid(residuals, var):
-    """IID Gaussian with per-point variance `var` (shape (n,))."""
-    n = residuals.size
-    return -0.5*(np.sum(residuals**2/var + np.log(var)) + n*LOG_2PI)
-
-
-def gaussian_loglike_mvn(residuals, inv_cov, log_det_cov, jitter_sq=1.0):
-    """
-    Multivariate normal; scalar jitter applied as a variance inflation term.
-    Equivalent to resᵀ (Σ)^(-1) res / jitter_sq and + n log(jitter_sq).
-    """
-    n   = residuals.size
-    quad = residuals @ inv_cov @ residuals / jitter_sq
-    return -0.5*(quad + n*np.log(jitter_sq) + log_det_cov + n*LOG_2PI)
-
-                            
-def _prepare_gost_inputs(coord, barycenter):
-    # last N_GOST columns of coord are the Gaia epochs
-    epoch_g        = coord[:3, -N_GOST:]
-    barycenter_g   = barycenter[AM_iref_, :]
-    bary_g         = obs_lin_prop_simple(barycenter_g).T[:3]
-    abs_gost       = compute_abs_signal_gost(epoch_g, bary_g)
-    return abs_gost
-                            
-
-
-''')
-                    
-
-                    if True:
-                        f.write(f'''
-def loglike_AM(theta):
+    def _write_joint_astrometry(self, f, saveloc, tail):
+        from .joint_astrometry import JointAstrometry
+
+        settings = self.joint_astrometry
+        offset = next(block for block in self if block.type_ == 'AstrometryOffset')
+        block = next(block for block in self if block.type_ == 'JointAstrometry')
+        indices = {}
+        for i, dataset in enumerate(settings['datasets']):
+            start = block.slice.start + 1 + 2 * i
+            indices[dataset] = (start, start + 1)
+        runtime = JointAstrometry(
+            settings['datasets'], settings['reference'], settings['phase_epoch'], offset.slice,
+            block.slice.start, indices, [b.slice for b in self if b.type_ == 'Keplerian'],
+            orbit_time_scale=settings['rv_time_scale'])
+        filename = f'{saveloc}joint_astrometry{tail}.pkl'
+        with open(filename, 'wb') as stream:
+            pickle.dump((runtime, settings['rv_times']), stream)
+        f.write(f'''
+import pickle
+from astroemperor.joint_astrometry import orbital_rv
+
+with open({filename!r}, 'rb') as stream:
+    joint_astrometry, joint_rv_times = pickle.load(stream)
+
+
+def loglike_AM_components(theta, return_diagnostics=False):
+    expanded = np.asarray(theta, dtype=float)
     for a in A_:
-        theta = np.insert(theta, a, mod_fixed_[a])
-    theta_am_off = theta[{b.slice}]''')
+        expanded = np.insert(expanded, a, mod_fixed_[a])
+    return joint_astrometry.components(expanded, return_diagnostics)
 
 
-                if b.type_ == 'AstrometryJitter':
-                    f.write(f'''
-    J_H, J_G = theta[{b.slice}]
-    ll = 0
-
-    coor = astrometry_iad_model(theta)
-    bary = model_barycenter(theta_am_off)
-
-    # --- HIPP ---
-    # Get HIPP model and residuals
-    coor_h = coor[:, :N_HIPP]  # flag
-    bary_h = bary[0, :]  # Flag
-    abs_hipp = compute_abs_signal_hipp(coor_h, bary_h)
-
-    # Compute residuals and errors
-    res_hipp = RES_HIPP_ - abs_hipp
-    var_hipp = SRES_HIPP_**2 + J_H**2
-    
-    ll += gaussian_loglike_iid(res_hipp, var_hipp)
-    
-    # --- GOST ---
-    # Get GOST model and residuals
-    abs_gost = _prepare_gost_inputs(coor, bary)
-
-    # ITERATE FOR EACH GAIA CATALOG
-    for cat, meta in GAIA_CATS.items():
-        params = AM_GSV[cat] @ abs_gost[meta['mask']]
-        res = AM_astro_gost.values[meta['row'], :] - params
-
-        inv_cov = AM_inv_COV[meta['cov_idx']]
-        log_det_cov = AM_log_det_COV[meta['cov_idx']]
-
-        ll += gaussian_loglike_mvn(res, inv_cov, log_det_cov, jitter_sq=J_G**2)
-
-    return ll
+def loglike_AM(theta):
+    return sum(loglike_AM_components(theta).values())
 ''')
+
+    def _write_model_AM(self, f):
+        offset = next((block for block in self if block.type_ == 'AstrometryOffset'), None)
+        jitter = next((block for block in self if block.type_ == 'AstrometryJitter'), None)
+        if offset is None or jitter is None:
+            raise ValueError('Astrometry requires offset and active-source jitter blocks')
+        indices = {name: jitter.slice.start + index
+                   for index, name in enumerate(jitter.jitter_sources)}
+        required = set(self.data_AM['iad_sources'])
+        if self.AM_cats:
+            required.add('CATALOGUES')
+        if set(indices) != required:
+            raise ValueError('Astrometry jitter sources do not match the selected measurements')
+        kepler_slices = [block.slice for block in self if block.type_ == 'Keplerian']
+        f.write(f'\nAM_OFFSET_SLICE = {offset.slice!r}\n')
+        f.write(f'AM_KEPLER_SLICES = {kepler_slices!r}\n')
+        f.write(f'AM_JITTER_INDICES = {indices!r}\n')
+        with open(get_support('astrometry/model.scr')) as stream:
+            f.write(stream.read())
+
 
 
 
@@ -1707,37 +1404,39 @@ def loglike_AM(theta):
         self.y = self.data['RV'].values
         self.yerr = self.data['eRV'].values
 
-        self.ndata = len(self.x)
+        self.ndata_RV = len(self.x)
+        self.ndata = self.ndata_RV + self.ndata_am
         self.switch_plot = False
 
         self.switch_RV = True
         
 
     def _init_data_AM(self, data_AM):
-        # TODO handle through DataHandler object
-        if data_AM is None:
+        self.joint_astrometry = None
+        if data_AM is None or not data_AM.get('use', True):
             return
-        
         self.data_AM = data_AM
-        
-        # astro_array
-        self.AM_hg123 = self.data_AM['df_hg123']
-        self.AM_hipp = self.data_AM['df_hipp']
-        self.AM_gost = self.data_AM['df_gost']
-        #self.AM_astro = self.data_AM['df_astro']
-        self.AM_astro = self.data_AM['df_astro']
-        
-        #self.AM_relast = self.data_AM['df_hg123']#[to_get].values
-
-        self.AM_cats = self.data_AM['cats']
-        self.common_t = self.data_AM['common_t']
-
-        self.AM_GSV = self.data_AM['AM_GSV']
-        self.AM_inv_COV = self.data_AM['AM_inv_COV']
-        self.AM_log_det_COV = self.data_AM['AM_log_det_COV']
-
-        self.mask_GDR2 = self.data_AM['mask_GDR2']
-        self.mask_GDR3 = self.data_AM['mask_GDR3']
+        self.joint_astrometry = data_AM.get('joint_astrometry')
+        if self.joint_astrometry:
+            self.ndata_am = sum(dataset.observed.size
+                                for dataset in self.joint_astrometry['datasets'].values())
+            self.ndata = self.ndata_RV + self.ndata_am
+            self.switch_AM = True
+            return
+        self.AM_hg123 = data_AM['df_hg123']
+        self.AM_hipp = data_AM['df_hipp']
+        self.AM_gost = data_AM['df_gost']
+        self.AM_astro = data_AM['df_astro']
+        self.AM_cats = list(data_AM['catalog_sources'])
+        self.common_t = data_AM['common_t']
+        self.AM_GSV = data_AM['AM_GSV']
+        self.AM_inv_COV = data_AM['AM_inv_COV']
+        self.AM_log_det_COV = data_AM['AM_log_det_COV']
+        self.mask_GDR2 = data_AM['mask_GDR2']
+        self.mask_GDR3 = data_AM['mask_GDR3']
+        self.ndata_am = sum(len(source['data']) for source in data_AM['iad_sources'].values()) + 5 * len(self.AM_cats)
+        self.ndata = self.ndata_RV + self.ndata_am
+        self.switch_AM = bool(self.ndata_am)
 
 
 
