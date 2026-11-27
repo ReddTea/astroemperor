@@ -99,4 +99,24 @@ sim.autorun(1, 1)  # (from=1, to=1): just 1 keplerian
 ```
 
 # Outputs
+
+Joint astrometry can be selected before loading a target:
+
+```python
+sim.astrometry_mode = 'hip2_iad_recalibrated'  # or 'none', 'catalogue', 'GOST'
+sim.rv_time_scale = 'tdb'
+sim.load_data('HIP64426')
+```
+
+The [joint astrometry guide](docs/tutorials/joint-gaia-dr4.md) describes local
+file discovery, target metadata, mission-specific noise and combined/per-planet
+figures. Python `None` retains automatic legacy selection and RV-only support;
+the string `'none'` fits Gaia DR4 without Hipparcos.
+
 All results can be found in the `datalogs` folder. You will see chain plots, posterior plots, histograms, phasefolded curves, the chain sample and more!
+
+Optional [stellar-activity pre-analysis](docs/user-guide/ug-activity.md) preserves
+raw indicators and produces advisory numerical diagnostics, serialized model
+suggestions, and an explicitly enabled bounded execution driver. It is disabled
+by default. A [sampler-free example](examples/activity_preanalysis.py) uses
+HD55693 and the local HIP54597 observations.
