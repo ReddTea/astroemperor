@@ -86,6 +86,7 @@ dlPeriod = {'name':'lPeriod',
             'is_circular':False,
             'is_hou':False,
             'mininame':r'\ln_P',
+            'texname':r'\ln P',
             }
 
 dAmp_sin = {'name':'Amp_sin',
@@ -488,6 +489,14 @@ dJitterG = {'name':'Jitter Gaia',
            'is_hou':False,
            'mininame':r'S⁽ᴳ⁾',
            'texname':r'S_{\rm Gaia}',
+            }
+
+dJitterG4 = {'name': 'Jitter GDR4',
+            'unit': 'mas',
+            'is_circular': False,
+            'is_hou': False,
+            'mininame': r'J⁽ᴳ⁴⁾',
+            'texname': r'J_{\rm GDR4}',
             }
 
 
