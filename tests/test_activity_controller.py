@@ -15,12 +15,12 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from astroemperor.activity_controller import (
+from astroemperor.controller.activity_controller import (
     compare_evidence, execute_suggestions, fit_cycle_sinusoid,
     prepare_suggestion, suggest_models, validate_conditions)
 from astroemperor.block_repo import (
     CeleriteBlock, KeplerianBlock, OffsetBlock, SinusoidBlock)
-from astroemperor.activity_workflow import observation_fingerprint
+from astroemperor.controller.activity_workflow import observation_fingerprint
 
 
 def fixture(parameterisation=0):
@@ -104,6 +104,61 @@ class FakeSimulation:
 
 
 class ActivityControllerTests(unittest.TestCase):
+    def test_combined_residual_survives_cap_and_keeps_activity_and_alias_options(self):
+        fit, diagnostics = fixture()
+        cycle = deepcopy(diagnostics['suspects'][0])
+        cycle.update(id='cycle30', Origin='stellar magnetic cycle')
+        alias = deepcopy(diagnostics['suspects'][0])
+        alias.update(id='alias31', Origin='sampling_window', Period=31.)
+        diagnostics['suspects'].extend([cycle, alias])
+        individual = {'id': 'deterministic_residual:instrument:1', 'kind': 'residual',
+                      'instrument': 1, 'candidates': [
+                          {'id': 'individual_%s' % number, 'period': 40. + number,
+                           'power': .9, 'significant': True, 'poorly_resolved': False}
+                          for number in range(32)]}
+        combined = {'id': 'deterministic_residual:combined', 'kind': 'residual',
+                    'instrument': 'combined', 'candidates': [
+                        {'id': 'combined_weaker', 'period': 90., 'power': .3,
+                         'significant': True, 'poorly_resolved': False},
+                        {'id': 'combined_strongest', 'period': 67.566, 'power': .8,
+                         'significant': True, 'poorly_resolved': False}]}
+        fit['residual_diagnostics'] = {'deterministic_residual': {
+            'periodograms': [individual, combined], 'suspects': []}}
+        bundle = suggest_models(fit, diagnostics, config={'max_suggestions': 6})
+        selected = bundle['suggestions']
+        self.assertEqual(len(selected), 6)
+        self.assertEqual(selected[0]['candidate']['id'], 'combined_strongest')
+        self.assertEqual(np.mean(selected[0]['initial_positions']['Period 3']), 67.566)
+        self.assertTrue({'rotation', 'magnetic_cycle'}.issubset(
+            {item['model']['family'] for item in selected}))
+        self.assertTrue(any(reason.get('origin') == 'sampling_window'
+                            for item in selected for reason in item['reasons']))
+
+    def test_equivalent_models_ignore_adapted_sampler_ladder(self):
+        fit, diagnostics = fixture()
+        bundle = suggest_models(fit, diagnostics)
+        first = bundle['suggestions'][0]
+        first['configuration'].update(engine='reddemcee',
+                                      engine_config={'setup': [3, 16, 50, 1],
+                                                     'ntemps': 3, 'betas': None})
+        second = deepcopy(first)
+        second['configuration']['engine_config']['betas'] = [1., .4, 0.]
+        bundle['suggestions'] = [first, second]
+
+        def runner(simulation, suggestion):
+            result = deepcopy(fit)
+            result['configuration'] = deepcopy(suggestion['configuration'])
+            result['diagnostics'] = {'periodograms': [], 'suspects': []}
+            result['residual_diagnostics'] = {}
+            return result
+
+        with tempfile.TemporaryDirectory() as directory:
+            report = execute_suggestions(bundle, execute=True, runner=runner,
+                                         simulation_factory=FakeSimulation,
+                                         output_directory=directory, config={'max_depth': 0})
+        self.assertEqual(len(report['runs']), 1)
+        self.assertEqual(report['skipped'][0]['reason'], 'equivalent configuration')
+
     def test_rotation_alternatives_retain_other_planets_and_physical_parameters(self):
         fit, diagnostics = fixture()
         bundle = suggest_models(fit, diagnostics)

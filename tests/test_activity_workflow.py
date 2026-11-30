@@ -42,7 +42,7 @@ class ActivityWorkflowTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             sim = self.simulation(False)
             sim.switch_SA = True
-            with patch('astroemperor.activity.analyze', side_effect=AssertionError('disabled')):
+            with patch('astroemperor.controller.activity.analyze', side_effect=AssertionError('disabled')):
                 sim.load_data('test')
                 self.assertIsNone(sim.run_pre_analysis())
         self.assertEqual(sim.cornums, [2])
@@ -70,7 +70,7 @@ class ActivityWorkflowTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             sim = self.simulation(False)
             sim.pre_analysis_config.update(stellar_catalogue=True, simbad=True)
-            with patch('astroemperor.stellar_enrichment.enrich_stellar_information') as enrich:
+            with patch('astroemperor.controller.stellar_enrichment.enrich_stellar_information') as enrich:
                 sim.load_data('test')
         enrich.assert_not_called()
 

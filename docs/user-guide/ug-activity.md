@@ -152,8 +152,8 @@ SIMBAD results, including unavailable fields, are cached in the stellar file for
 30 days by default; failed requests use a one-hour cache. This prevents each
 alternative model from repeating the same lookup. Use
 `simbad_config={'refresh': True}` to request a fresh lookup, or configure
-`cache_days` / `failure_cache_seconds`. The notebook exposes both lookup flags
-as False and retains its existing HD55693-only sampling setting.
+`cache_days` / `failure_cache_seconds`. The private automated notebook enables
+both lookup flags for HD55693 and GJ699 while keeping its likelihood RV-only.
 
 ## Numerical products and interpretation
 
@@ -227,7 +227,7 @@ input centering and the fitted model-frame offset separately recorded in m/s.
 No figure is required to obtain any numerical product.
 
 ```python
-from astroemperor.activity_controller import suggest_models, prepare_suggestion
+from astroemperor.controller.activity_controller import suggest_models, prepare_suggestion
 
 bundle = suggest_models("path/to/run/diagnostics/fit_result.json",
                         output="suggestions.json")
@@ -259,7 +259,7 @@ labels comparisons exploratory. Ambiguous/unmatched conditions fail clearly.
 ## Explicit bounded execution
 
 ```python
-from astroemperor.activity_controller import execute_suggestions
+from astroemperor.controller.activity_controller import execute_suggestions
 
 report = execute_suggestions(bundle)  # default: suggestions only
 # Explicit execution after review:
@@ -296,10 +296,15 @@ successive counts from scratch, construct a 0K nuisance model and use
 `plan_model_search` instead of a provisional 1K point fit:
 
 ```python
-from astroemperor.activity_controller import plan_model_search, execute_suggestions
+from astroemperor.controller.activity_controller import plan_model_search, execute_suggestions
+
+import numpy as np
 
 sim.set_engine('reddemcee')
-sim.engine_config.update(setup=[12, 256, 10_000, 1], ntemps=12, betas=None)
+sim.engine_config.update(setup=[12, 256, 10_000, 1], ntemps=12,
+                         betas=list(np.r_[np.geomspace(1., 1e-6, 11), 0.]))
+sim.run_config.update(burnin=0.5, adaptation_batches=1,
+                      adaptation_nsweeps=5000)
 sim.constrain['method'] = 'None'
 sim.k_start = 0                  # use a fresh, loaded Simulation
 sim._autorun_add_blocks()
@@ -334,8 +339,21 @@ expansion of completed fits whose convergence or comparison is inconclusive.
 It does not label those comparisons passes or rejections. Failed fits never
 expand. Every run checkpoints `execution_report.json`, with its pending queue,
 diagnostic flags, expansion status and stopping reasons. The notebook
-`Private/gdr4_auto_test.ipynb` uses this search mode for HD55693, with up to 3K,
-12 total models and exploratory inconclusive expansion; HIP54597 is advisory-only.
+`Private/gdr4_auto_test.ipynb` uses this search mode for HD55693 and GJ699, with
+up to 3K, 12 models per target and exploratory inconclusive expansion. It retrieves
+and audits ADHD inputs, uses local catalogue and SIMBAD stellar enrichment, and
+fits RVs only. It retains a full `[12, 256, 10000, 1]` profile and an explicitly
+selected exploratory `[12, 128, 2000, 1]` profile.
+
+The notebook reinitializes each model's temperature ladder with a beta=0 endpoint.
+SAR adaptation can otherwise move an interior beta below a fixed positive hot
+endpoint, invalidating thermodynamic integration. The native two-stage run adapts
+during discarded warmup and then selects adjustment `NONE` for production. The
+runner checks ordering throughout the chain, constant production temperatures and a
+Gaussian likelihood ceiling before allowing numerical results to guide the search.
+These checks are necessary safeguards, not a convergence certificate. Adapted
+betas do not change statistical model identity, and the strongest eligible
+combined-residual candidate is preserved before suggestion truncation.
 
 ## HD55693 and HIP54597 example
 

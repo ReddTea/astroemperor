@@ -59,6 +59,7 @@ def fit_reference(source_id=SOURCE_ID):
         'ref_epoch': 2457389.0, 'ra': 70.0, 'dec': -30.0,
         'parallax': 20.0, 'pmra': 0.0, 'pmdec': 0.0,
         'radial_velocity': 0.0, 'ID': source_id,
+        'gdr4_source_id': str(source_id),
     }
 
 
@@ -256,7 +257,7 @@ class RawGaiaCSVTests(unittest.TestCase):
         self.write_csv(rows)
         hip_reference = dict(fit_reference(), ref_epoch=2448348.75, catalog='HIPP2')
         hip_reference.pop('ID')
-        gaia_reference = dict(fit_reference(), ID=str(selected_id), catalog='GDR3')
+        gaia_reference = dict(fit_reference(selected_id), ID=str(selected_id), catalog='GDR3')
         catalogue = pd.DataFrame([hip_reference, gaia_reference])
         catalogue_path = self.am_path / 'target_hipgaia.hg123'
         catalogue.to_csv(catalogue_path, sep=' ', index=False, na_rep='nan')
@@ -266,11 +267,18 @@ class RawGaiaCSVTests(unittest.TestCase):
         )
         self.assertEqual(int(wrapper['AM']['fit_reference']['ID']), selected_id)
         self.assertEqual(wrapper['AM']['iad_sources']['GDR4']['source_id'], selected_id)
-        catalogue.loc[catalogue['catalog'] == 'GDR3', 'ID'] = str(selected_id + 1)
+        catalogue.loc[catalogue['catalog'] == 'GDR3', 'gdr4_source_id'] = str(selected_id + 1)
         catalogue.to_csv(catalogue_path, sep=' ', index=False, na_rep='nan')
         with self.assertRaisesRegex(ValueError, 'source|Source|ID'):
             DataWrapper('target', read_loc=str(self.base) + '/', include=['AM'],
                         astrometry_reference='GDR3')
+
+    def test_equal_dr3_id_does_not_establish_dr4_identity(self):
+        self.write_csv()
+        reference = fit_reference()
+        reference.pop('gdr4_source_id')
+        with self.assertRaisesRegex(ValueError, 'DR4 identity.*gdr4_source_id'):
+            self.load_wrapper(reference=reference)
 
     def test_reactivation_clears_preparation_when_gdr4_is_disabled(self):
         self.write_csv()

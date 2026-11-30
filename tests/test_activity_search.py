@@ -8,7 +8,7 @@ import unittest
 
 import numpy as np
 
-from astroemperor.activity_controller import execute_suggestions, plan_model_search
+from astroemperor.controller.activity_controller import execute_suggestions, plan_model_search
 from test_activity_controller import FakeSimulation, fixture
 
 
@@ -57,9 +57,10 @@ def fitted_result(simulation, suggestion, *, converged=True, association_at=2):
 
 
 class ActivitySearchTests(unittest.TestCase):
-    def execute(self, runner, budget=None):
+    def execute(self, runner, budget=None, template=None):
         with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
-            bundle = plan_model_search(zero_template(), config={'max_planets': 3})
+            bundle = plan_model_search(template if template is not None else zero_template(),
+                                       config={'max_planets': 3})
             report = execute_suggestions(
                 bundle, execute=True, simulation_factory=FakeSimulation, runner=runner,
                 output_directory=directory, output=Path(directory) / 'report.json',
@@ -86,6 +87,28 @@ class ActivitySearchTests(unittest.TestCase):
         self.assertEqual(report['runs'][5]['comparison_parent_run'], 'rotation_0K')
         self.assertEqual(report['runs'][2]['queued_activity_families'], ['rotation'])
         self.assertEqual(report['termination'], 'queue_exhausted')
+
+    def test_adapted_sampler_ladder_does_not_stop_successive_counts(self):
+        template = zero_template()
+        template['configuration'].update(
+            engine='reddemcee', engine_config={'setup': [3, 16, 50, 1],
+                                               'ntemps': 3, 'betas': None})
+        seen_ladders = []
+
+        def runner(simulation, suggestion):
+            result = fitted_result(simulation, suggestion, association_at=99)
+            seen_ladders.append(deepcopy(suggestion['configuration']['engine_config']['betas']))
+            count = suggestion['model']['n_keplerians']
+            result['configuration']['engine_config']['betas'] = [1., .4 + count * .02, 0.]
+            return result
+
+        report = self.execute(runner, {'max_models': 3}, template=template)
+        self.assertEqual([run['model']['n_keplerians'] for run in report['runs']], [0, 1, 2])
+        self.assertIsNone(seen_ladders[0])
+        np.testing.assert_allclose(seen_ladders[1:], [[1., .4, 0.], [1., .42, 0.]])
+        self.assertTrue(report['runs'][1]['within_activity_family'])
+        self.assertEqual(report['runs'][1]['comparison']['status'], 'passes')
+        self.assertEqual(report['runs'][1]['comparison_parent_run'], 'keplerian_0K')
 
     def test_activity_discovered_at_failed_count_still_runs(self):
         def runner(simulation, suggestion):

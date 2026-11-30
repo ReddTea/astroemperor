@@ -88,6 +88,17 @@ class ParameterFactoryTests(unittest.TestCase):
         with self.assertRaises(AttributeError):
             block.get_attr('unknown_attribute')
 
+    def test_instrument_blocks_support_more_than_nine_segments(self):
+        for factory in (OffsetBlock, JitterBlock):
+            with self.subTest(factory=factory.__name__):
+                block = factory(15)
+                self.assertEqual(len(block), 15)
+                self.assertTrue(block[9].name.endswith(' 10'))
+                self.assertTrue(block[9].mininame.endswith('₁₀'))
+                self.assertTrue(block[14].mininame.endswith('₁₅'))
+                self.assertTrue(block[14].texname.endswith('_{15}'))
+                self.assertEqual(len({p.name for p in block}), 15)
+
     def test_derived_parameters_keep_order_numbering_and_prior_arguments(self):
         block = OffsetBlock(2)
         setter = SmartSetter(None)

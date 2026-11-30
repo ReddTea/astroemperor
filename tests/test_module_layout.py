@@ -19,6 +19,10 @@ ASTROMETRY_MODULES = (
     'gaia_iad', 'joint_astrometry', 'joint_gaia', 'joint_hipparcos',
     'astrometry_geometry', 'astrometry_inputs', 'astrometry_plotting',
 )
+CONTROLLER_MODULES = (
+    'activity', 'activity_controller', 'activity_inputs', 'activity_workflow',
+    'stellar_catalogues', 'stellar_enrichment', 'stellar_simbad',
+)
 LEGACY_EXPORTS = (
     ('parameter_layout', 'param_repo', 'ParameterLayout'),
     ('parameter_formats', 'param_repo', 'format_mixture_posterior'),
@@ -30,17 +34,26 @@ LEGACY_EXPORTS = (
     ('astrometry_geometry', 'astrometry.astrometry_geometry', 'tangent_plane'),
     ('astrometry_inputs', 'astrometry.astrometry_inputs', 'resolve_joint_inputs'),
     ('astrometry_plotting', 'astrometry.astrometry_plotting', 'plot_joint'),
+    ('activity', 'controller.activity', 'analyze'),
+    ('activity_controller', 'controller.activity_controller', 'suggest_models'),
+    ('activity_inputs', 'controller.activity_inputs', 'stellar_information'),
+    ('activity_workflow', 'controller.activity_workflow', 'ActivityWorkflow'),
+    ('stellar_catalogues', 'controller.stellar_catalogues', 'read_local_stellar_metadata'),
+    ('stellar_enrichment', 'controller.stellar_enrichment', 'enrich_stellar_information'),
+    ('stellar_simbad', 'controller.stellar_simbad', 'query_simbad_metadata'),
 )
 
 
 class ModuleLayoutTests(unittest.TestCase):
     def test_canonical_locations_replace_the_old_source_files(self):
         package = Path(astroemperor.__file__).resolve().parent
-        for name in ASTROMETRY_MODULES:
-            with self.subTest(module=name):
-                module = importlib.import_module('astroemperor.astrometry.' + name)
-                self.assertEqual(Path(module.__file__).resolve(), package / 'astrometry' / (name + '.py'))
-                self.assertFalse((package / (name + '.py')).exists())
+        for directory, names in (('astrometry', ASTROMETRY_MODULES),
+                                 ('controller', CONTROLLER_MODULES)):
+            for name in names:
+                with self.subTest(module=name):
+                    module = importlib.import_module('astroemperor.' + directory + '.' + name)
+                    self.assertEqual(Path(module.__file__).resolve(), package / directory / (name + '.py'))
+                    self.assertFalse((package / (name + '.py')).exists())
         for name in ('parameter_layout', 'parameter_formats', 'units'):
             with self.subTest(module=name):
                 self.assertFalse((package / (name + '.py')).exists())
@@ -69,7 +82,8 @@ class ModuleLayoutTests(unittest.TestCase):
                 self.assertIs(sys.modules['astroemperor.' + old_name], canonical)
 
     def test_historical_global_pickle_references_resolve_to_canonical_classes(self):
-        references = [('parameter_layout', 'param_repo', 'ParameterLayout')]
+        references = [('parameter_layout', 'param_repo', 'ParameterLayout'),
+                      ('activity_workflow', 'controller.activity_workflow', 'ActivityWorkflow')]
         references.extend(('joint_astrometry', 'astrometry.joint_astrometry', name)
                           for name in ('FrameCalibration', 'EpochAstrometry',
                                        'CatalogueAstrometry', 'JointAstrometry', '_AstrometricTerm'))

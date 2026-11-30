@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from astroemperor.stellar_catalogues import read_local_stellar_metadata
+from astroemperor.controller.stellar_catalogues import read_local_stellar_metadata
 
 
 class LocalStellarCatalogueTests(unittest.TestCase):
@@ -60,6 +60,16 @@ class LocalStellarCatalogueTests(unittest.TestCase):
         self.assertEqual(mass['provenance']['catalogue'], 'Gaia DR3')
         self.assertIn('mass.lower', mass['provenance']['columns'])
         self.assertEqual(mass['citation'], str(path.resolve()))
+
+    def test_hg234_prefers_dr4_without_assuming_release_ids_match(self):
+        self.write('HIP54597_catalogue.hg234',
+                   'catalog source_catalog ref_epoch ra dec source_id ID\n'
+                   'GDR3 Gaia_DR3 2457388.5 167.63 -29.43 5452634262730082176 5452634262730082176\n'
+                   'GDR4 Gaia_DR4 2457936.875 167.64 -29.44 5452634262730082177 5452634262730082177\n')
+        result = self.read()
+        self.assertEqual(result['fields']['coordinates']['value'], {'ra': 167.64, 'dec': -29.44})
+        self.assertEqual(result['fields']['coordinates']['provenance']['catalogue'], 'Gaia DR4')
+        self.assertEqual(result['fields']['identifiers']['value']['source_id'], '5452634262730082177')
 
     def test_multiobject_csv_needs_match_and_preserves_large_string_ids(self):
         self.write('gaia_dr3.csv', 'source_id,mass_flame,teff_gspphot\n'
