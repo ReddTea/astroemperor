@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from .catalogue_inputs import find_catalogue_table, read_catalogue_table, gaia_reference_id
 from .joint_astrometry import (
     CatalogueAstrometry, EpochAstrometry, FrameCalibration, astrometry_input_keys,
     reference_state, select_datasets,
@@ -115,21 +116,17 @@ def _reference(directory, manifest, supplied, solutions, mode):
         # Existing Gaia reference rows are a coordinate anchor only: they do
         # not add their measured parameters/covariance to the likelihood.
         named = dict(solutions or {})
-        files = sorted(directory.glob('*_hipgaia.hg123'))
-        if len(files) > 1:
-            raise ValueError(f'astrometry_mode={mode!r}: ambiguous hipgaia.hg123 reference tables')
-        if files:
-            table = pd.read_csv(files[0], sep=r'\s+', dtype={'ID': str, 'source_id': str})
-            if 'catalog' in table:
-                names = table['catalog'].astype(str).str.upper()
-            elif len(table) == 3:
-                names = ('HIPP2', 'GDR2', 'GDR3')
-            else:
-                raise ValueError(f'astrometry_mode={mode!r}: reference table needs a catalog column')
+        path = find_catalogue_table(directory)
+        if path is not None:
+            table, names = read_catalogue_table(path)
             for name, row in zip(names, table.to_dict('records')):
                 named.setdefault(name, row)
-        reference = (named.get(requested_name) if requested_name else
-                     next((named[name] for name in ('GDR4', 'GDR3', 'GDR2') if name in named), None))
+        selected_name = requested_name or next(
+            (name for name in ('GDR4', 'GDR3', 'GDR2') if name in named), None)
+        reference = named.get(selected_name)
+        if reference is not None:
+            reference = dict(reference)
+            reference.setdefault('catalog', selected_name)
     try:
         reference_state(reference)
     except ValueError as exc:
@@ -137,6 +134,10 @@ def _reference(directory, manifest, supplied, solutions, mode):
                          f'{directory / "astrometry.json"} (reference), '
                          'astrometry_reference, or a Gaia reference solution: ' + str(exc)) from exc
     reference = dict(reference)
+    if requested_name is not None:
+        reference.setdefault('catalog', requested_name)
+    if pd.isna(reference.get('radial_velocity_error')):
+        reference.pop('radial_velocity_error', None)
     scale = reference.pop('time_scale', 'tcb')
     if scale != 'tcb':
         # Proper motions retain their native TCB-year convention. Only the
@@ -236,7 +237,7 @@ def resolve_joint_inputs(directory, mode, supplied, reference=None, solutions=No
         raise ValueError(f'astrometry_mode={mode!r}: invalid reference metadata in '
                          f'{directory}: {exc}') from exc
     source_id = inputs['gaia'].provenance.get('source_id')
-    anchor_id = anchor.get('source_id')
+    anchor_id = gaia_reference_id(anchor) if source_id is not None else None
     if source_id is not None and anchor_id is not None and str(source_id) != str(anchor_id):
         raise ValueError('Gaia DR4 source ID does not match astrometry_reference')
     return datasets, inputs, automatic, anchor
@@ -245,5 +246,7 @@ def resolve_joint_inputs(directory, mode, supplied, reference=None, solutions=No
 def require_gost_files(directory):
     """An explicit preset must never silently disable missing measurements."""
     directory = Path(directory)
-    for pattern in ('*_hip2.abs', '*_hipgaia.hg123', '*_gost.csv'):
+    for pattern in ('*_hip2.abs', '*_gost.csv'):
         _file(directory, 'GOST', {}, (pattern,))
+    if find_catalogue_table(directory) is None:
+        raise FileNotFoundError('astrometry_mode=GOST requires *_catalogue.hg234 or *_hipgaia.hg123')

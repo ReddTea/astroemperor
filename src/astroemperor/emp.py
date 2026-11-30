@@ -15,19 +15,48 @@ import os
 import sys
 import gc
 import itertools
-from .qol_utils import DataWrapper, reddlog, Debugger, create_directory_structure, get_support, GM_Estimator, adjust_table_tex, sec_to_clock
+import json
+from hashlib import sha256
+from subprocess import run as run_subprocess
+from pathlib import Path
+from .qol_utils import DataWrapper, reddlog, Debugger, create_directory_structure, get_support, get_run_temp_directory, load_generated_module, GM_Estimator, adjust_table_tex, sec_to_clock
 from .math_utils import find_confidence_intervals, cps, delinearize, adelinearize, hdi_of_samples, hdi_of_chain
+from .param_repo import format_mixture_posterior
+from .reporting import (CONFIDENCE_MASSES, CHAIN_SUMMARY_COLUMNS,
+                        CONSOLE_STATISTICS, DATA_STATISTICS, LATEX_STATISTICS,
+                        assign_parameter_summary, iter_report_parameters,
+                        parameter_columns, statistic_rows)
 
-from .block_repo import *
+from .block_repo import (AccelerationBlock, AstrometryJitterBlock,
+                         AstrometryKeplerianBlock, AstrometryOffsetBlock,
+                         CeleriteBlock, JitterBlock, JointAstrometryParameters,
+                         KeplerianBlock, MOAVBlock, MagneticCycleBlock,
+                         OffsetBlock, SAIBlock, SAIPROBlock, SinusoidBlock,
+                         SmartSetter, validate_joint_noise_parameter)
 from .emp_model  import ReddModel
-from .canvas import plot_GM_Estimator, plot_beta_density, plot_trace2, plot_KeplerianModel, super_plots, plot_histograms, plot_betas, plot_rates, plot_AstrometricModel, plot_corner_dfm
+from .canvas import plot_GM_Estimator, plot_beta_density, plot_trace2, plot_KeplerianModel, super_plots, plot_histograms, plot_betas, plot_rates, plot_AstrometricModel, plot_corner_dfm, plot_hipparcos, plot_gdr4
 from .globals import _CORES, _PLATFORM_SYSTEM
+from .astrometry.joint_astrometry import companion_mass_and_axis, reference_state, validate_time_scale
+from .astrometry.astrometry_inputs import GOST_SELECTION, require_gost_files, resolve_joint_inputs
+from .controller.activity_workflow import ActivityWorkflow
+from .kernel_specs import supported_kernel
+from .astrometry.joint_astrometry import validate_astrometry_mode
+from .configuration import AstrometryLoadPlan, PlotSpecification, SamplerSetup
 
 from tabulate import tabulate
 from termcolor import colored
-from importlib import reload, import_module
 from tqdm import tqdm
 import time
+
+
+def _report_value(value):
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, os.PathLike):
+        return os.fspath(value)
+    raise TypeError(f'{type(value).__name__} cannot be written to the joint astrometry report')
 
 
 class emp_retainer(object):
@@ -37,8 +66,8 @@ class emp_retainer(object):
     SWITCHES_F = ['switch_RV', 'switch_SA', 'switch_SA_pro',
                     'switch_dynamics', 'dynamics_already_included',
                     'switch_celerite', 'switch_AM', 'switch_PM', 'switch_inclination',
-                    'FPTS', 'save_all', 'save_plots', 'use_c']
-    SWITCHES_T = ['switch_first_run', 'switch_evidence', 'gaussian_mixtures_fit', 'switch_jitter',
+                    'FPTS', 'save_all', 'save_plots', 'use_c', 'gaussian_mixtures_fit']
+    SWITCHES_T = ['switch_first_run', 'switch_evidence', 'switch_jitter',
                       'save_log', 'save_log_simple', 'save_backends', 'debug_first']
     EMPTYLISTS = ['blocks__', 'model', 'conds', 'general_dependencies', 'model_dependencies']
     ZEROTHINGS = ['kplanets__', 'nins__','acceleration', 'keplerian_parameterisation']
@@ -46,6 +75,7 @@ class emp_retainer(object):
     STATS_POSI = ['chi2', 'chi2_red', 'AIC', 'BIC',
                   'DIC', 'HQIC', 'RMSE', 'RMSi', 'Weights']
     STATS_NEGA = ['post_max', 'like_max', 'BayesFactor', 'Evidence']
+    TIMERS = ['time_calc_gm']
 
     def _init_default_config(self):
         for c in self.NONETHINGS:
@@ -72,6 +102,8 @@ class emp_retainer(object):
         for stat in self.STATS_NEGA:
             setattr(self, stat, -np.inf)
 
+        for timer in self.TIMERS:
+            setattr(self, timer, 0)
 
     def _init_others_config(self):
         self.rounder_display = 3
@@ -103,6 +135,21 @@ class emp_retainer(object):
 
         self.accel_unit = 'year'
 
+        self.astrometry_data = None
+        self.astrometry_solutions = {}
+        self.astrometry_iad_options = {}
+        self.astrometry_reference = None  # 'gdr4'
+        self.astrometry_orbit_limits = {'period': None, 'amplitude': None}
+        self.astrometry_mode = None  # automatic legacy selection; 'none' means Gaia DR4 only
+        self._hipparcos_compat = None
+        self.joint_astrometry_inputs = {}
+        self._automatic_joint_inputs = {}
+        self._automatic_astrometry_reference = None
+        self.astrometric_noise = {}
+        self.rv_time_scale = 'tdb'
+        self._joint_settings = None
+        self._joint_prepared_nplanets = None
+
 
     def _init_postprocess_config(self):
         # use as point estimate
@@ -128,19 +175,32 @@ class emp_retainer(object):
 
 
         #self.evidence_method = 'ti'
-        self.evidence_method = 'ss'
         self.evidence_method = 'hybrid'
 
 
-    def _sampler_config(self):
-        pass
+    @property
+    def sampler_setup(self):
+        return SamplerSetup(*self.engine_config['setup'])
 
 
 class emp_scribe(object):
+    def _temp_directory(self, loc=None):
+        """Keep generated scripts and kernels together at the run level."""
+        return get_run_temp_directory(loc if loc is not None else self.saveplace)
+
+    def _temp_script_path(self):
+        return self._temp_directory() / self.temp_script
+
+    def _backend_path(self, extension):
+        return (Path(self.saveplace) / 'restore' / 'backends' /
+                (self.backend_name + extension)).resolve()
+
     def write_script(self):
         self._init_write_script()
+        if self.switch_celerite:
+            self._write_kernels(self.saveplace)
 
-        with open(self.temp_script, 'w') as f:
+        with open(self._temp_script_path(), 'w') as f:
             f.write(open(get_support(f'init_{self.engine__.__name__}.scr')).read())
             self.debug.debug_script(f,
 f'''import time
@@ -180,6 +240,9 @@ print('{self.temp_script}   : INIT | ', time.time()-debug_timer)''')
 
     def _write_prior(self, f):
         getattr(self, f'_write_prior_{self.engine__.__name__}')(f)
+        if getattr(self, 'engine_config', {}).get('vectorised', False):
+            from .support.vectorised.generation import write_prior
+            write_prior(self, f)
 
 
     def _write_prior_reddemcee(self, f):
@@ -189,10 +252,12 @@ print('{self.temp_script}   : INIT | ', time.time()-debug_timer)''')
 ''')
 
         f.write('''
+from astroemperor.param_repo import ParameterLayout
+_prior_parameter_layout = ParameterLayout(mod_fixed_) if len(mod_fixed_) else None
 
 def my_prior(theta):
-    for a in A_:
-        theta = np.insert(theta, a, mod_fixed_[a])
+    if _prior_parameter_layout is not None:
+        theta = _prior_parameter_layout.expand(theta, allow_full=False, dtype=None)
     lp = 0.
 ''')
         # TODO replace with cpointer
@@ -258,6 +323,9 @@ def my_prior(theta):
 
         
     def _write_prior_dynesty(self, f):
+        if self._joint_settings:
+            self._write_prior_reddemcee(f)
+            f.write('log_prior = my_prior\n')
         # this should go on constants
         f.write(f'''
 from scipy.stats import truncnorm
@@ -294,8 +362,18 @@ def my_prior(theta):
 ''')
                     
                 elif p.prior == 'Beta':
+                    raise NotImplementedError('Dynesty Beta prior transforms are not implemented')
+                elif p.prior == 'Isotropic':
                     f.write(f'''
-NOT INCLUDED BETA, DEBUG EMP.PY LN 272
+    low, high = {p.limits}
+    x[{p.cpointer}] = np.arccos((1.0 - x[{p.cpointer}]) * np.cos(low)
+                               + x[{p.cpointer}] * np.cos(high))
+''')
+                elif p.prior == 'LogUniform':
+                    f.write(f'''
+    low, high = {p.limits}
+    x[{p.cpointer}] = np.exp((1.0 - x[{p.cpointer}]) * np.log(low)
+                            + x[{p.cpointer}] * np.log(high))
 ''')
                 # PERIOD AS LOG
                 # add fking jeffries
@@ -317,12 +395,47 @@ NOT INCLUDED BETA, DEBUG EMP.PY LN 272
 
 
     def _write_likelihood(self, f):
-        if self.switch_AM:
-            if self.kplanets__== 2:
-                aux_str = 'a00'
-                #aux_str = 'a00_k2'
+        self._write_scalar_likelihood(f)
+        if getattr(self, 'engine_config', {}).get('vectorised', False):
+            from .support.vectorised.generation import write_likelihood
+            write_likelihood(self, f)
+
+    def _write_scalar_likelihood(self, f):
+        f.write('from astroemperor.likelihoods import gaussian_rv_log_density\n')
+        if self.switch_celerite:
+            f.write("_gp_likelihood_model = globals().get('_compute_gp', my_model)\n")
+        if self._joint_settings:
+            f.write('''
+def loglike_RV(theta):
+''')
+            if self.switch_celerite:
+                f.write('    _gp_likelihood_model(theta)\n    return gp_.log_likelihood(Y_)\n')
             else:
-                aux_str = 'a00'
+                f.write('''
+    model, variance = my_model(theta)
+    return gaussian_rv_log_density(Y_, model, variance, validate=True)
+''')
+            f.write('''
+def my_likelihood(theta):
+    astrometry = loglike_AM(theta)
+    return astrometry + loglike_RV(theta) if np.isfinite(astrometry) else -np.inf
+''')
+            return
+        if self.switch_AM:
+            f.write('''\ndef my_likelihood(theta):
+    ll = loglike_AM(theta)
+''')
+            if self.switch_RV:
+                if self.switch_celerite:
+                    f.write('''    _gp_likelihood_model(theta)
+    ll += gp_.log_likelihood(Y_)
+''')
+                else:
+                    f.write('''    model, err2 = my_model(theta)
+    ll += gaussian_rv_log_density(Y_, model, err2)
+''')
+            f.write('    return ll\n\n')
+            return
         elif self.switch_celerite:
             aux_str = '02'
         else:
@@ -341,65 +454,45 @@ NOT INCLUDED BETA, DEBUG EMP.PY LN 272
         self.debug(f'write_script() : open({self.temp_script}, w) | {time.time()-self.time_init}')        
 
 
+    def _write_kernels(self, loc):
+        directory = self._temp_directory(loc)
+        run_name = directory.parent.name
+        if not run_name.startswith('run_'):
+            run_name = getattr(self, 'saveplace_run', 'run_1')
+        self.temp_kernels = tuple(
+            directory / f'temp_kernel_{self.starname}_{run_name}_{tail}'
+            for tail in ('00', '01')
+        )
+        writer = (self._write_kernel_spe if self.my_kernel['terms'][0] == 'GonzRotationTerm'
+                  else self._write_kernel)
+        writer()
+        writer(in_func=True)
+        self.model.temp_kernels = self.temp_kernels
+
     def _write_kernel(self, in_func=False):
-        nterms = len(self.my_kernel['terms'])
-        sumeq = '='
-
-
-        # goes in my_model
+        indentation = '    ' if in_func else ''
+        parameter_index = 0
+        lines = []
+        for term_index, (name, parameters) in enumerate(zip(
+                self.my_kernel['terms'], self.my_kernel['params'])):
+            if not supported_kernel(name):
+                raise ValueError(f'Unknown kernel term: {name}')
+            arguments = []
+            for key, value in parameters.items():
+                expression = (f'theta_gp[{parameter_index}]' if in_func else '1.0') if value is None else repr(value)
+                arguments.append(f'{key}={expression}')
+                parameter_index += 1
+            assignment = '=' if term_index == 0 else '+='
+            lines.append(f'{indentation}kernel {assignment} cterms.{name}({", ".join(arguments)})')
         if in_func:
-            tail = '01'
-            with open(f'temp_kernel{tail}', 'w') as f:
-                c = 0
-                for termi in range(nterms):
-                    line_str = f'kernel {sumeq} cterms.'
-                    term_name = self.my_kernel['terms'][termi]
-                    param_dict = self.my_kernel['params'][termi]
-
-                    line_str += term_name
-                    term_inputs = ''
-                    for k in param_dict:
-                        if param_dict[k] == None:
-                            term_inputs += f'{k}=theta_gp[{c}], '
-                            c += 1
-                        else:
-                            term_inputs += f'{k} = {param_dict[k]}, '
-                    f.write(f'''
-    {line_str}({term_inputs})
-''')
-
-                    sumeq = '+='
-                f.write('''
-    gp_.kernel = kernel
-
-''')
-
-
-        else:
-            tail = '00'
-            with open(f'temp_kernel{tail}', 'w') as f:
-                for termi in range(nterms):
-                    line_str = f'kernel {sumeq} cterms.'
-                    term_name = self.my_kernel['terms'][termi]
-                    param_dict = self.my_kernel['params'][termi]
-
-                    line_str += term_name
-                    term_inputs = ''
-                    for k in param_dict:
-                        if param_dict[k] == None:
-                            term_inputs += f'{k}=1.0, '
-                        else:
-                            term_inputs += f'{k}={param_dict[k]}, '
-                    f.write(f'''
-{line_str}({term_inputs})
-''')
-
-                    sumeq = '+='
+            lines.append('    gp_.kernel = kernel')
+        with open(self.temp_kernels[int(in_func)], 'w') as stream:
+            stream.write('\n' + '\n'.join(lines) + '\n\n')
 
 
     def _write_kernel_spe(self, in_func=False):
         if in_func:
-            with open('temp_kernel01', 'w') as f:
+            with open(self.temp_kernels[1], 'w') as f:
                 f.write(f'''
     #S0_1 = theta_gp[2] * theta_gp[0] ** 2 / (2*theta_gp[1]*np.pi**2)
     #S0_2 = theta_gp[3] * theta_gp[0] ** 2 / (8*theta_gp[1]*np.pi**2)
@@ -409,7 +502,7 @@ NOT INCLUDED BETA, DEBUG EMP.PY LN 272
     gp_.kernel = kernel
 ''')
         else:
-            with open('temp_kernel00', 'w') as f:
+            with open(self.temp_kernels[0], 'w') as f:
                 f.write(f'''
 kernel = cterms.SHOTerm(S0=1, rho=4., tau=8.)
 kernel += cterms.SHOTerm(S0=1, rho=2., tau=8.)
@@ -420,11 +513,13 @@ kernel += cterms.SHOTerm(S0=1, rho=2., tau=8.)
         # clean dependencies
         self.general_dependencies = np.unique(self.general_dependencies).tolist()
         self.model_dependencies = self.model.get_dependencies().tolist()
-        self.all_dependencies = self.general_dependencies + self.model_dependencies
         
         self.model_constants = self.model.get_constants()
         # PRIORS
         my_priors = self.model.get_attr_param('prior', flat=True)
+        my_priors += [p.prior for b in self.model for p in b.additional_parameters if p.has_prior]
+        if 'Hill' in my_priors:
+            self.model_dependencies.append('from astroemperor.math_utils import cps')
         if self.engine__.__name__== 'reddemcee':
             # TODO test this works properly
             if 'Beta' in my_priors:
@@ -440,18 +535,20 @@ kernel += cterms.SHOTerm(S0=1, rho=2., tau=8.)
 
 
         ## DEPENDENCIES
+        self.all_dependencies = self.general_dependencies + self.model_dependencies
         for d in self.all_dependencies:
             f.write(f'''
 {d}''')
         
         f.write(f'''
 ''')
-        self._set_gm_for_prior(f)
-
         ## CONSTANTS
         for c in self.model_constants:
             f.write(f'''{c} = {self.model_constants[c]}
 ''')
+
+        # The mixture registry must exist before adding fitted estimators.
+        self._set_gm_for_prior(f)
 
         if self.engine__.__name__ == 'dynesty':
             f.write(f'''
@@ -460,40 +557,26 @@ ptformargs = {self.ptformargs0}
 
 
     def _set_gm_for_prior(self, f):
-        if 'GaussianMixture' not in self.model.get_attr_param('prior', flat=True):
+        parameters = [p for b in self.model for p in b[b.C_]]
+        parameters += [p for b in self.model for p in b.additional_parameters if p.has_prior]
+        parameters = [p for p in parameters if p.prior == 'GaussianMixture']
+        if not parameters:
             return
-        f.write('''
-from sklearn.mixture import GaussianMixture as skl_gm''')
-        
-        for b in self.model:
-            attributes = ['weights_',
-                        'means_',
-                        'covariances_',
-                        'precisions_',
-                        'precisions_cholesky_',
-                        'converged_',
-                        'n_iter_',
-                        'lower_bound_',
-                        'n_features_in_',
-                        ]
-            for p in b[b.C_]:
-                if p.prior == 'GaussianMixture':
-                    f.write(f'''
-gaussian_mixture_{p.gC_} = skl_gm()
-gaussian_mixture_objects[{p.gC_}] = gaussian_mixture_{p.gC_}
-''')
-
-                    for at in attributes:
-                        coso = getattr(p.GM_parameter, at)
-                        # TODO what is this doing?
-                        if type(coso) == np.ndarray:
-                            coso = coso.tolist()
-                            f.write(f'''
-setattr(gaussian_mixture_objects[{p.gC_}], '{at}', np.array({coso}))''')
-
-                        else:
-                            f.write(f'''
-setattr(gaussian_mixture_objects[{p.gC_}], '{at}', {coso})''')
+        f.write('\nfrom sklearn.mixture import GaussianMixture as skl_gm\n')
+        attributes = ['weights_', 'means_', 'covariances_', 'precisions_',
+                      'precisions_cholesky_', 'converged_', 'n_iter_',
+                      'lower_bound_', 'n_features_in_']
+        for parameter in parameters:
+            key = parameter.prargs[0]
+            mixture = parameter.GM_parameter
+            f.write(f'gaussian_mixture_objects[{key}] = skl_gm('
+                    f'n_components={mixture.n_components}, '
+                    f'covariance_type={mixture.covariance_type!r})\n')
+            for attribute in attributes:
+                value = getattr(mixture, attribute)
+                expression = f'np.array({value.tolist()!r})' if isinstance(value, np.ndarray) else repr(value)
+                f.write(f'setattr(gaussian_mixture_objects[{key}], '
+                        f'{attribute!r}, {expression})\n')
 
 
     def _set_logging_level(self, f):
@@ -505,6 +588,10 @@ logging.getLogger('reddemcee').setLevel('{self.run_config['logger_level']}')
 
 
     def _set_multiprocessing(self, f):
+        if self.engine_config.get('vectorised', False):
+            # reddemcee bypasses pools when evaluating batches.
+            f.write('\nmypool = None\n')
+            return
         # TODO test different mp schemes
         if self.debug.debugging:
             f.write('''
@@ -530,10 +617,9 @@ print('write_script() : import multiprocessing pool | ', time.time()-debug_timer
     def _set_qol_constants(self, f):
         if self.engine__.__name__ == 'reddemcee':
             betas0 = self.engine_config['betas']
-            ntemps, nwalkers, nsweeps, nsteps = self.engine_config['setup']
+            ntemps, nwalkers, nsweeps, nsteps = self.sampler_setup
 
             if betas0 is not None:
-                aux_betas_str = f'np.array({list(betas0)})'
                 aux_betas_str = f'{list(betas0)}'
             else:
                 aux_betas_str = 'None'
@@ -566,10 +652,12 @@ ndim = {self.model.ndim__}
                 f.write(f'''
 from reddemcee.hdf import PTHDFBackend
 
-my_backend = PTHDFBackend("{self.backend_name}.h5")
-my_backend.reset(ntemps, nwalkers, ndim,
-                 tsw_hist={self.engine_config["tsw_history"]},
-                 smd_hist={self.engine_config["smd_history"]})
+my_backend = PTHDFBackend({str(self._backend_path('.h5'))!r})
+if __name__ == '__main__':
+    # Importing this script after sampling must preserve its stored chains.
+    my_backend.reset(ntemps, nwalkers, ndim,
+                     tsw_hist={self.engine_config["tsw_history"]},
+                     smd_hist={self.engine_config["smd_history"]})
 ''')
         else:
             f.write('''
@@ -587,15 +675,18 @@ sampler = reddemcee.PTSampler(nwalkers,
                              pool=mypool,
                              backend=my_backend,
                              betas=betas,
-                             tsw_history={self.engine_config["tsw_history"]},
-                             smd_history={self.engine_config["smd_history"]},
-                             adapt_tau={self.engine_config["adapt_tau"]},
-                             adapt_nu={self.engine_config["adapt_nu"]},
-                             adapt_mode="{self.engine_config["adapt_mode"]}"
+                             **{self._reddemcee_sampler_options()!r}
                              )
 
 ''')
         self._set_sampler_D_(f)
+
+    def _reddemcee_sampler_options(self):
+        options = {key: self.engine_config[key] for key in (
+            'tsw_history', 'smd_history', 'adapt_tau', 'adapt_nu', 'adapt_mode')}
+        options['vectorize'] = self.engine_config['vectorised']
+        return options
+
     def _set_sampler_D_(self, f):
         limits = np.array(self.model.get_attr_param('limits',
                                                     flat=True))[self.model.C_]
@@ -604,16 +695,16 @@ sampler = reddemcee.PTSampler(nwalkers,
 sampler.D_ = np.array({np.array2string(D_, separator=', ')})
 
 ''')
-        pass
 
 
     def _set_sampler_dynesty(self, f):
+        config = {key: value for key, value in self.engine_config.items() if value is not None}
         f.write(f'''
 sampler = dynesty.DynamicNestedSampler(my_likelihood,
                                        my_prior,
                                        ndim,
                                        pool=mypool,
-                                       **{self.engine_config})
+                                       **{config})
 
 ''')
 
@@ -657,6 +748,25 @@ def set_init():
 
         ##############
         # TEST P0
+
+        if self.engine_config.get('vectorised', False):
+            f.write('''
+def test_init(max_repeats=100):
+    p0 = set_init()
+    for repeat_number in range(max_repeats + 1):
+        # Keep temperature and walker axes for positions, flatten only for priors.
+        bad = ~np.isfinite(my_prior(p0.reshape(ntemps * nwalkers, ndim)))
+        bad = bad.reshape(ntemps, nwalkers)
+        if not bad.any():
+            return p0
+        if repeat_number < max_repeats:
+            proposed = set_init()
+            p0[bad] = proposed[bad]
+    raise ValueError('Could not find finite-prior initial positions after retries')
+
+p1 = test_init()
+''')
+            return
 
         f.write(f'''
 def test_init(max_repeats={100}):
@@ -729,7 +839,7 @@ adaptation_nsweeps = {self.reddemcee_discard}
                 f.write(f'''
     from reddemcee.hdf import PTHDFBackend
 
-    saver = PTHDFBackend('{self.backend_name}.h5')
+    saver = PTHDFBackend({str(self._backend_path('.h5'))!r})
     saver.reset(ntemps, nwalkers, ndim,
                 tsw_hist={self.engine_config["tsw_history"]},
                 smd_hist={self.engine_config["smd_history"]})
@@ -768,7 +878,7 @@ adaptation_nsweeps = {self.reddemcee_discard}
 
             if self.engine__.__name__ == 'dynesty':
                 f.write(f'''
-    with open('{self.backend_name}.pkl','wb') as md_save:
+    with open({str(self._backend_path('.pkl'))!r},'wb') as md_save:
         pickle.dump(sampler.results, md_save)
 ''')
 
@@ -784,7 +894,7 @@ adaptation_nsweeps = {self.reddemcee_discard}
 
         from reddemcee.hdf import PTHDFBackend, HDFBackend_plus
 
-        ntemps, nwalkers, nsweeps, nsteps = self.engine_config['setup']
+        ntemps, nwalkers, nsweeps, nsteps = self.sampler_setup
         reader = PTHDFBackend(f'{self.saveplace}/restore/backends/{self.backend_name}.h5')
 
         reader.backends = [HDFBackend_plus(f'{self.saveplace}/restore/backends/{self.backend_name}_{t}.h5') for t in range(ntemps)]
@@ -803,11 +913,7 @@ adaptation_nsweeps = {self.reddemcee_discard}
                                  pool=None,
                                  backend=reader,
                                  betas=self.engine_config["betas"],
-                                 tsw_history=self.engine_config["tsw_history"],
-                                 smd_history=self.engine_config["smd_history"],
-                                 adapt_tau=self.engine_config["adapt_tau"],
-                                 adapt_nu=self.engine_config["adapt_nu"],
-                                 adapt_mode=self.engine_config["adapt_mode"],
+                                 **self._reddemcee_sampler_options(),
                                  )
                              
 
@@ -820,17 +926,18 @@ adaptation_nsweeps = {self.reddemcee_discard}
 
 
     def _load_script_models(self):
-        sys.path.insert(0, f'{self.saveplace}/temp')
-        
-        module = import_module(self.temp_script.split('.')[0])
-        module = reload(module)
+        # Different simulations can generate the same script basename under
+        # different output directories. Reloading that shared module would also
+        # change the globals used by a previous simulation's likelihood.
+        module = load_generated_module(self._temp_script_path(), prefix='_astroemperor_model_')
+        self._temp_model_module = module
+        if self._joint_settings:
+            self._joint_sampled_model = self.model
 
-        self.temp_model_func = module.my_model
+        self.temp_model_func = getattr(module, 'my_model', None) if self.switch_RV else None
         self.temp_like_func = module.my_likelihood
         self.temp_prior_func = module.my_prior
-
-        sys.path.pop(0)
-
+        self.temp_am_components_func = getattr(module, 'loglike_AM_components', None)
 
 class emp_painter(object):
     def _init_plot_config(self):
@@ -914,6 +1021,21 @@ class emp_painter(object):
                                        'nice_name':'Plotting Astrometric Model',
                                        }
 
+        self.plot_hipparcos = {
+            **self.plot_astrometric_model,
+            'figsize': (12, 5),
+            'name': 'plot_hipparcos',
+            'function': plot_hipparcos,
+            'nice_name': 'Plotting Hipparcos IAD Model',
+        }
+        self.plot_gdr4 = {
+            **self.plot_astrometric_model,
+            'figsize': (12, 5),
+            'name': 'plot_gdr4',
+            'function': plot_gdr4,
+            'nice_name': 'Plotting GDR4 IAD Model',
+        }
+
         
 
         self.plot_betas = {'title_fs':24,
@@ -958,7 +1080,8 @@ class emp_painter(object):
                                  'nice_name':'Plotting Periodogram',
                                 }
         
-        self.plot_gaussian_mixtures = {'sig_factor':4,
+        self.plot_gaussian_mixtures = {'plot':False,
+                                       'sig_factor':4,
                                        'plot_title':None,
                                        'plot_ylabel':None,
                                        'fill_cor':0,
@@ -1027,6 +1150,10 @@ class emp_painter(object):
             'plot_astrometric_model':{'model_':self.model,
                                       'input_theta':repr(np.asarray(self.fit_max).tolist())
                                       },
+            'plot_hipparcos': {'model_': self.model,
+                               'input_theta': np.asarray(self.fit_max)},
+            'plot_gdr4': {'model_': self.model,
+                          'input_theta': np.asarray(self.fit_max)},
             'plot_betas':{'betas':plot_betas_betas_disc,
                           'logls':np.array([np.mean(self.likes[t]) for t in range(setup[0])]),
                           'Z':self.evidence,
@@ -1057,13 +1184,14 @@ class emp_painter(object):
             time_plot_init = time.time()
             plot_name = plot_func['name']
             if plot_name not in ['plot_gaussian_mixtures', 'plot_periodogram']:
-                if plot_func['plot']:
+                if self._plot_is_enabled(plot_func):
+                    specification = PlotSpecification.from_options(plot_func)
                     self.debug(f'run_plot_routines() : {plot_name} | {time.time()-self.time_init}')
 
                     self.logger('\n', save=False)
-                    self.logger(plot_func['nice_name'], center=True, c='green', save=False)
+                    self.logger(specification.nice_name, center=True, c='green', save=False)
 
-                    plot_func['function'](options=plot_func,
+                    specification.function(options=plot_func,
                                           **my_plot_kwargs[plot_name])
 
                 plot_func['time_to_plot'] = time.time() - time_plot_init    
@@ -1076,6 +1204,32 @@ class emp_painter(object):
 
         self.time_plot_gm = time.time() - time_plot_init
         gc.collect()
+
+    def _plot_is_enabled(self, options):
+        """Route astrometry figures without changing the user's plot switches."""
+        if not options.get('plot', self.plot_all['plot']):
+            return False
+        name = options['name']
+        if name == 'plot_keplerian_model':
+            return bool(self.switch_RV)
+        am = getattr(self.model, 'data_AM', None) or getattr(self, 'data_AM', None) or {}
+        joint = am.get('joint_astrometry')
+        if joint and name in ('plot_hipparcos', 'plot_gdr4', 'plot_astrometric_model'):
+            return name == ('plot_gdr4' if joint['mode'] == 'none' else 'plot_astrometric_model')
+        iad = am.get('iad_sources', {})
+        catalogues = am.get('catalog_sources', {})
+        if name in ('plot_hipparcos', 'plot_gdr4'):
+            source = 'HIPP2' if name == 'plot_hipparcos' else 'GDR4'
+            return source in iad and ('GDR4' in iad or not catalogues)
+        if name == 'plot_astrometric_model':
+            # The existing template requires the complete Hipparcos + DR2/DR3
+            # catalogue workflow. Mission-specific IAD plots handle GDR4 modes.
+            if ('GDR4' in iad or 'HIPP2' not in iad
+                    or not {'GDR2', 'GDR3'}.issubset(catalogues)):
+                return False
+            return all(block.astrometry_bool for block in self.model
+                       if block.type_ == 'Keplerian')
+        return True
 
 
     def _plot_GM_per_block(self):
@@ -1113,15 +1267,8 @@ class emp_painter(object):
                 pi['common_t'] = self.my_data_common_t
 
 
-            if pi['name'] == 'plot_astrometric_model':
+            if pi['name'] in ('plot_astrometric_model', 'plot_hipparcos', 'plot_gdr4'):
                 pi['tail'] = self.backend_name
-                if self.model.kplan__ == 0:
-                    pi['plot'] = False
-                else:
-                    for b in self.model:
-                        if b.type_ == 'Keplerian':
-                            if b.astrometry_bool == False:
-                                pi['plot'] = False
 
 
 
@@ -1244,17 +1391,32 @@ class emp_stats(object):
         self.stats_old_BayesFactor = self.BayesFactor
         self.stats_old_Evidence = self.evidence[0]
 
-    def _stats_calculate_statistics(self, residuals, err2):
+    def _stats_calculate_statistics(self, residuals=None, err2=None):
+        self.am_diagnostics = {}
+        if self.switch_AM:
+            self.am_diagnostics = self.temp_am_components_func(
+                self.ajuste, return_diagnostics=True)
+        self.chi2 = float(sum(source['chi2'] for source in self.am_diagnostics.values()))
+        self.likelihood_components = {
+            name: float(source['loglike']) for name, source in self.am_diagnostics.items()}
+        if residuals is not None:
+            self.chi2 += float(np.sum(residuals**2 / err2))
+            self.RMSE = float(np.sqrt(np.mean(residuals**2)))
+            flags = self.my_data['Flag'].values
+            self.RMSi = [float(np.sqrt(np.mean(residuals[flags == i + 1]**2)))
+                         for i in range(self.nins__)]
+            weights = np.asarray([np.sum(flags == i + 1) / self.RMSi[i]**2
+                                  if self.RMSi[i] > 0 else 0.0 for i in range(self.nins__)])
+            self.Total_Weight = float(weights.sum())
+            self.Weights = weights / self.Total_Weight if self.Total_Weight else weights
+        else:
+            # RV RMS diagnostics have no single physical unit across the
+            # catalogue position/parallax/proper-motion residual dimensions.
+            self.RMSE = np.nan
+            self.RMSi, self.Weights = [], np.empty(0)
+            self.Total_Weight = 0.0
         self.dof = self.model.ndata - self.model.ndim__
-        self.chi2 = np.sum(residuals**2 / err2)
-        self.chi2_red = np.sum(residuals**2 / err2) / self.dof
-        self.RMSE = np.sqrt(np.sum(residuals ** 2) / self.model.ndata)
-
-        FLAGS_ = self.my_data.Flag
-        self.RMSi = [np.sqrt(np.sum(residuals[FLAGS_==(i+1)] ** 2) / len(residuals[FLAGS_==(i+1)])) for i in range(self.nins__)]
-        self.Weights = [len(FLAGS_==(i+1)) / self.RMSi[i]**2 for i in range(self.nins__)]
-        self.Total_Weight = np.sum(self.Weights)
-        self.Weights /= self.Total_Weight
+        self.chi2_red = self.chi2 / self.dof if self.dof > 0 else np.nan
 
         self.AIC = 2 * self.model.ndim__ - 2 * self.like_max
         self.BIC = np.log(self.model.ndata) * self.model.ndim__ - 2 * self.like_max
@@ -1263,18 +1425,23 @@ class emp_stats(object):
 
         self.Evidence = self.evidence[0]
         self.post_true = self.post_max - self.Evidence
-        self.BayesFactor = self.like_max - self.Evidence
+        self.BayesFactor = np.nan if self._joint_settings else self.like_max - self.Evidence
 
-        self.HQIC = 2 * self.model.ndim__ * np.log(np.log(self.model.ndata)) - 2 * self.like_max
+        self.HQIC = (2 * self.model.ndim__ * np.log(np.log(self.model.ndata)) - 2 * self.like_max
+                     if self.model.ndata > 1 else np.nan)
 
 
 class model_manager(object):
     def add_keplerian(self):  # sourcery skip: remove-pass-body
+        if self._joint_settings and (self.keplerian_parameterisation != 0 or self.use_c):
+            raise ValueError('Joint Gaia DR4 modelling requires Keplerian parameterisation 0 and use_c=False')
         self.kplanets__ += 1
         if self.switch_inclination:
             kb = AstrometryKeplerianBlock(self.keplerian_parameterisation,
                                           self.kplanets__,
                                           self.use_c)
+            if self._joint_settings:
+                kb.math_display_ = r'K ⋅ [cos(ν + ω) + e ⋅ cos(ω)] with a shared primary reflex orbit'
 
         else:
             kb = KeplerianBlock(self.keplerian_parameterisation,
@@ -1286,7 +1453,9 @@ class model_manager(object):
         kw = {'prargs':prargs, 'dynamics':self.switch_dynamics,
               'kplan':self.kplanets__, 'starmass':self.starmass,
               'starmass_err':self.starmass_err,
-              'dynamics_already_included':self.dynamics_already_included}
+              'dynamics_already_included':self.dynamics_already_included,
+              'orbital_limits': self.astrometry_orbit_limits,
+              'conditions': self.conds}
         
         # I like to insert in a specific position :s
         #self._limits_append_block(kb, kwargs=kw)
@@ -1341,13 +1510,6 @@ class model_manager(object):
 
 
     def add_celerite(self):
-        if self.my_kernel['terms'][0] == 'GonzRotationTerm':
-            self._write_kernel_spe()
-            self._write_kernel_spe(in_func=True)
-        else:
-            self._write_kernel()
-            self._write_kernel(in_func=True)
-
         kw = self.my_kernel
         ib = CeleriteBlock(nins=self.nins__, my_kernel=kw)
         
@@ -1358,9 +1520,14 @@ class model_manager(object):
 
 
     def add_jitter_am(self):
-        ib = AstrometryJitterBlock(2)  # Hip, Gaia
-        # TODO proper jitter args
-        # jitter_args = [self.jitter_limits, self.jitter_prargs]
+        sources = []
+        if 'HIPP2' in self.data_AM['iad_sources']:
+            sources.append('HIPP2')
+        if self.data_AM['catalog_sources']:
+            sources.append('CATALOGUES')
+        if 'GDR4' in self.data_AM['iad_sources']:
+            sources.append('GDR4')
+        ib = AstrometryJitterBlock(sources=sources)
         self._limits_append_block(ib)
 
 
@@ -1410,6 +1577,14 @@ class emp_counsil(object):
         self._save_chain_summary()
         
         self._save_latex()
+        if self.pre_analysis:
+            self._activity_postprocess()
+        if self._joint_settings:
+            report = self.joint_astrometry_report(self.ajuste)
+            with open(Path(self.saveplace) / 'restore' / 'joint_astrometry.json', 'w') as stream:
+                json.dump(report, stream, indent=2, default=_report_value)
+            for dataset, value in report['log_likelihood'].items():
+                self.logger(f'{dataset} log likelihood = {value:.6f}')
         
 
         ##self._save_stats()
@@ -1430,6 +1605,8 @@ class emp_counsil(object):
     
 
     def _postprocess_setup_reddemcee(self):
+        from emcee.autocorr import AutocorrError
+
         # TODO test autocorr without hdf backend
         try:
             self.autocorr_time = self.sampler.get_autocorr_time(discard=self.reddemcee_discard,
@@ -1437,7 +1614,7 @@ class emp_counsil(object):
                                                                 quiet=True,)
             self.autocorr_time_warn = False
             print('Autocorrelation tolerance=50 fails. Setting to 0.')
-        except Exception:
+        except AutocorrError:
             self.autocorr_time_warn = True
             self.autocorr_time = self.sampler.get_autocorr_time(discard=self.reddemcee_discard,
                                                                 thin=self.reddemcee_thin,
@@ -1446,20 +1623,16 @@ class emp_counsil(object):
         
 
     def _postprocess_setup_dynesty(self):
-        # FAILSAFE CONFIGS
-        # TODO move?
-        #self.plot_betas['plot'] = False
-        #self.plot_rates['plot'] = False
-        #self.plot_posteriors['chain_alpha'] = 1.0
-        pass
+        """Dynesty results need no backend-specific setup before extraction."""
+        return None
 
-    
+
     def _postprocess_set_samples(self):
         getattr(self, f'_postprocess_set_samples_{self.engine__.__name__}')()
         
 
     def _postprocess_set_samples_reddemcee(self):
-        ntemps = self.engine_config['setup'][0]
+        ntemps = self.sampler_setup.ntemps
         self.reddemcee_dict = {'discard':self.reddemcee_discard,
                                'thin':self.reddemcee_thin,
                                'flat':True}
@@ -1488,42 +1661,51 @@ class emp_counsil(object):
             self.likes = raw_likes0
             self.posts = raw_posts0
 
-        # TODO move to... ?
         if self.switch_evidence:
-            try:
-                zaux = getattr(self.sampler, f'get_evidence_{self.evidence_method}')(discard=self.reddemcee_discard)[:2]
-            except Exception:
-                print(f'Are you running a short chain? Evidence with {self.evidence_method} failed! Trying fallback to TI+.')
-                #print('Thermodynamic Integration interpolation failed! Using classic method...')
-                try:
-                    zaux = self.sampler.get_evidence_ti(discard=self.reddemcee_discard)[:2]
-                except Exception:
-                    print('Are you running a short chain? Evidence with TI+ failed! Trying fallback to classic TI.')
-                    zaux = self.sampler.get_evidence_ti(discard=self.reddemcee_discard, pchip=False)
-
-                if zaux[0] == -np.inf:
-                    print('Are you running a short chain? Evidence with TI+ failed! Trying fallback to classic TI.')
-                    zaux = self.sampler.get_evidence_ti(discard=self.reddemcee_discard, pchip=False)
-
-
-
-            if zaux[0] == -np.inf:
-                print(f'Are you running a short chain? Evidence with {self.evidence_method} failed! Trying fallback to TI+.')
-                zaux = self.sampler.get_evidence_ti(discard=self.reddemcee_discard)[:2]
-
-            if zaux[0] == -np.inf:
-                print('Are you running a short chain? Evidence with TI+ failed! Trying fallback to classic TI.')
-                zaux = self.sampler.get_evidence_ti(discard=self.reddemcee_discard, pchip=False)[:2]
-
-            self.evidence = zaux[0], zaux[1]
+            self.evidence = self._estimate_evidence()
 
         self.best_loc_post = np.argmax(self.posts[0])
         self.best_loc_like = np.argmax(self.likes[0])
+
+    def _estimate_evidence(self):
+        attempts = (
+            (self.evidence_method, {}, self.evidence_method),
+            ('ti', {}, 'TI+'),
+            ('ti', {'pchip': False}, 'classic TI'),
+        )
+        for index, (method, options, label) in enumerate(attempts):
+            final = index == len(attempts) - 1
+            try:
+                estimate = getattr(self.sampler, f'get_evidence_{method}')(
+                    discard=self.reddemcee_discard, **options)
+            except (AttributeError, ValueError, RuntimeError, IndexError,
+                    FloatingPointError, ZeroDivisionError, np.linalg.LinAlgError):
+                if final:
+                    raise
+            else:
+                if estimate[0] != -np.inf or final:
+                    return estimate[0], estimate[1]
+            fallback = attempts[index + 1][2]
+            print(f'Are you running a short chain? Evidence with {label} failed! '
+                  f'Trying fallback to {fallback}.')
+
 
     def _postprocess_set_samples_dynesty(self):
         if self.switch_evidence:
             self.evidence = (self.sampler['logz'][-1], self.sampler['logzerr'][-1])
 
+        if self._joint_settings:
+            from dynesty.utils import resample_equal
+            weights = np.exp(self.sampler.logwt - self.sampler.logz[-1])
+            indices = resample_equal(np.arange(weights.size), weights / weights.sum(),
+                                     rstate=np.random.default_rng(0))
+            self.chain = [self.sampler.samples[indices]]
+            self.likes = [self.sampler.logl[indices]]
+            self.posts = [self.likes[0] + np.array([
+                self._temp_model_module.log_prior(theta) for theta in self.chain[0]])]
+            self.best_loc_post = np.argmax(self.posts[0])
+            self.best_loc_like = np.argmax(self.likes[0])
+            return
         self.chain = [self.sampler['samples']]
         self.likes = [self.sampler['logl']]
         self.posts = [self.sampler['logl'] - self.evidence[0]]
@@ -1535,9 +1717,9 @@ class emp_counsil(object):
         getattr(self, f'_get_fit_{self.engine__.__name__}')()
 
 
-    def _get_fit_reddemcee(self):
+    def _summarize_fit(self, intervals=None):
         self.post_max = self.posts[0][self.best_loc_post]
-        self.like_max = self.likes[0][self.best_loc_post]
+        self.like_max = self.likes[0][self.best_loc_like if self._joint_settings else self.best_loc_post]
         self.prior_max_post = self.post_max - self.likes[0][self.best_loc_post]
 
         self.sigmas = np.std(self.chain[0], axis=0)
@@ -1547,9 +1729,12 @@ class emp_counsil(object):
         self.fit_median = np.median(self.chain[0], axis=0)
 
 
-        self.fit_low1, self.fit_high1 = hdi_of_chain(self.chain[0], 0.36).T
-        self.fit_low2, self.fit_high2 = hdi_of_chain(self.chain[0], 0.90).T
-        self.fit_low3, self.fit_high3 = hdi_of_chain(self.chain[0], 0.95).T
+        if intervals is None:
+            intervals = [hdi_of_chain(self.chain[0], mass).T
+                         for mass in CONFIDENCE_MASSES]
+        for level, (low, high) in enumerate(intervals, 1):
+            setattr(self, f'fit_low{level}', low)
+            setattr(self, f'fit_high{level}', high)
 
 
         self.fit_maxlike = self.chain[0][self.best_loc_like]
@@ -1566,44 +1751,52 @@ class emp_counsil(object):
             self.logger(f'Input error in use_fit = {self.use_fit}')
             self.ajuste = self.fit_max
 
+    def _get_fit_reddemcee(self):
+        self._summarize_fit()
+
 
     def _get_fit_dynesty(self):
-        # TODO make a different method, leave for now
-        ###### THIS CAN BE SHARED
-        self._get_fit_reddemcee()
-        r = self.sampler
-        samples = r.samples
-        weights = np.exp(r.logwt - r.logz[-1])
-        weights /= np.sum(weights)
-
+        if self._joint_settings:
+            self._summarize_fit()
+            return
         from dynesty.utils import quantile
 
-        all_quants = []
-        all_quants.extend(
-            quantile(samples[:, i], [0.16, 0.84, 0.1, 0.9, 0.05, 0.95], weights)
-            for i in range(samples.shape[1]))
-
-        all_quants = np.array(all_quants)
-        self.fit_low1, self.fit_high1 = all_quants[:, 0], all_quants[:, 1]
-        self.fit_low2, self.fit_high2 = all_quants[:, 2], all_quants[:, 3]
-        self.fit_low3, self.fit_high3 = all_quants[:, 4], all_quants[:, 5]
-
-        pass
+        samples = self.sampler.samples
+        weights = np.exp(self.sampler.logwt - self.sampler.logz[-1])
+        weights /= np.sum(weights)
+        quantiles = np.array([
+            quantile(samples[:, index], [0.16, 0.84, 0.1, 0.9, 0.05, 0.95], weights)
+            for index in range(samples.shape[1])])
+        intervals = [(quantiles[:, index], quantiles[:, index + 1])
+                     for index in range(0, 6, 2)]
+        self._summarize_fit(intervals)
 
 
     def _calculate_statistics(self):
+        self.dic_aux = np.var(-2 * self.likes[0])
+        residuals, err2 = None, None
+        gp_chi2 = None
         if self.switch_RV:
-            self.dic_aux = np.var(-2 * self.likes[0])
             ymod, err2 = self.temp_model_func(self.ajuste)
             residuals = self.my_data['RV'].values - ymod
+            if self._joint_settings and self.switch_celerite:
+                module = self._temp_model_module
+                gp_mean, _ = module.my_model_support(self.ajuste)
+                gp_residual = self.my_data['RV'].to_numpy() - gp_mean
+                gp_chi2 = float(gp_residual @ module.gp_.apply_inverse(gp_residual))
 
-            res_table = self.my_data.values.T
+            res_table = self.my_data.to_numpy(copy=True).T
             res_table[1] = residuals
 
             np.savetxt(f'{self.saveplace}/restore/residuals.dat',
                         res_table)
 
-            self._stats_calculate_statistics(residuals, err2)
+        self._stats_calculate_statistics(residuals, err2)
+        if gp_chi2 is not None:
+            self.chi2 += gp_chi2 - np.sum(residuals**2 / err2)
+            self.chi2_red = self.chi2 / self.dof if self.dof > 0 else np.nan
+        if self._joint_settings:
+            self.likelihood_components['RV'] = float(self._temp_model_module.loglike_RV(self.ajuste))
 
 
     def _set_p_values(self):
@@ -1632,6 +1825,11 @@ class emp_counsil(object):
         ch0 = self.chain[0]
         n_samp = len(ch0)
         ch0_T = ch0.T  # shape: (n_params, n_samp)
+        stellar_mass_samples = self.starmass
+        if self._joint_settings and self.starmass and self.starmass_err:
+            logarithmic_sigma = np.sqrt(np.log1p((self.starmass_err / self.starmass) ** 2))
+            logarithmic_mean = np.log(self.starmass) - 0.5 * logarithmic_sigma ** 2
+            stellar_mass_samples = np.random.lognormal(logarithmic_mean, logarithmic_sigma, n_samp)
 
         def _param_vector_for_block(block):
             """Return the per-block sampled/fixed parameters in the legacy index layout."""
@@ -1758,16 +1956,16 @@ class emp_counsil(object):
 
 
             if self.starmass:
-                # Point estimate (no M* uncertainty)
-                sma0, mm0 = cps(per0, A0, ecc0, self.starmass)
-
-                # Posterior with stellar-mass uncertainty (if provided)
-                sma_, mm_ = cps(per_, A_, ecc_, self.starmass, self.starmass_err)
-
-                # Convert m sin i -> m true if inclination is sampled (astrometry)
-                if b.astrometry_bool and inc0 is not None and inc_ is not None:
-                    mm0 = mm0 / np.sin(inc0)
-                    mm_ = mm_ / np.sin(inc_)
+                if self._joint_settings:
+                    sma0, mm0 = companion_mass_and_axis(per0, A0, ecc0, inc0, self.starmass)
+                    sma_, mm_ = companion_mass_and_axis(per_, A_, ecc_, inc_, stellar_mass_samples)
+                else:
+                    sma0, mm0 = cps(per0, A0, ecc0, self.starmass)
+                    sma_, mm_ = cps(per_, A_, ecc_, self.starmass, self.starmass_err)
+                    if b.astrometry_bool and inc0 is not None:
+                        mm0 = mm0 / np.sin(inc0)
+                        mm_ = mm_ / np.sin(inc_)
+                if b.astrometry_bool and inc0 is not None:
                     newname = b.additional_parameters[1].name.replace('Minimum ', '')
                     b.additional_parameters[1].name = newname
 
@@ -1780,64 +1978,29 @@ class emp_counsil(object):
                 # And expose full posteriors as additional-parameter chains
                 _append_extra([sma_, mm_])  # Semi-Major Axis, Minimum/True Mass
 
-        '''
-        # Push derived chains into the model's declared additional parameters
-        post_params = []
+        jj = 0
         for b in self.model:
             for p in b.additional_parameters:
                 if p.has_posterior:
-                    post_params.append(p)
-
-        # If these ever diverge, it means the ordering assumptions are broken.
-        # (Keeping it silent by default; add a log/warn if you want.)
-        n = min(len(post_params), len(extra_chains))
-        for p, ch in zip(post_params[:n], extra_chains[:n]):
-            self._update_p_extra(p, ch)
-        '''
-        if True:
-            jj = 0
-            for b in self.model:
-                for p in b.additional_parameters:
-                    if p.has_posterior:
-                        ch = extra_chains[jj]
-                        self._update_p_extra(p, ch)
-                        jj += 1
+                    ch = extra_chains[jj]
+                    self._update_p_extra(p, ch)
+                    jj += 1
 
         self.extra_chains = extra_chains
 
 
     def _update_p_free(self, p):
-        j = p.cpointer
-        p.value = self.ajuste[j]
-        p.sigma = self.sigmas[j]
-        p.sigma_frac_mean = 0
-
-        p.value_max = self.fit_max[j]
-        p.value_mean = self.fit_mean[j]
-        p.value_median = self.fit_median[j]
-
-        p.value_max_lk = self.fit_maxlike[j]
-
-        p.value_low1, p.value_high1 = self.fit_low1[j], self.fit_high1[j]
-        p.value_low2, p.value_high2 = self.fit_low2[j], self.fit_high2[j]
-        p.value_low3, p.value_high3 = self.fit_low3[j], self.fit_high3[j]
-
-        if p.value_low1 < p.value_max:
-            a = p.value_low1
-        else:
-            a = p.value_max - p.sigma
-
-        if p.value_high1 > p.value_max:
-            b = p.value_high1
-        else:
-            b = p.value_max + p.sigma
-
-        if a < p.limits[0]:
-            a = p.limits[0]
-        if b > p.limits[1]:
-            b = p.limits[1]
-
-        p.value_range = [a, b]
+        index = p.cpointer
+        summary = {
+            'value_max': self.fit_max[index],
+            'value_mean': self.fit_mean[index],
+            'value_median': self.fit_median[index],
+            'value_max_lk': self.fit_maxlike[index],
+        }
+        for level in range(1, len(CONFIDENCE_MASSES) + 1):
+            summary[f'value_low{level}'] = getattr(self, f'fit_low{level}')[index]
+            summary[f'value_high{level}'] = getattr(self, f'fit_high{level}')[index]
+        assign_parameter_summary(p, self.ajuste[index], self.sigmas[index], summary)
 
 
     def _update_p_fixed(self, p):
@@ -1855,78 +2018,36 @@ class emp_counsil(object):
 
 
     def _update_p_extra(self, p, ch):
-        p.value = ch[self.best_loc_post]  # self.use_fit
-        p.sigma = np.std(ch)
-        p.sigma_frac_mean = 0
-
-        p.value_max = ch[self.best_loc_post]
-        p.value_mean = np.mean(ch)
-        p.value_median = np.median(ch)
-
-        p.value_max_lk = ch[self.best_loc_like]
-
-        p.value_low1, p.value_high1 = hdi_of_samples(ch, 0.36)
-        p.value_low2, p.value_high2 = hdi_of_samples(ch, 0.90)
-        p.value_low3, p.value_high3 = hdi_of_samples(ch, 0.95)
-
-        if p.value_low1 < p.value_max:
-            a = p.value_low1
-        else:
-            a = p.value_max - p.sigma
-
-        if p.value_high1 > p.value_max:
-            b = p.value_high1
-        else:
-            b = p.value_max + p.sigma
-
-        if a < p.limits[0]:
-            a = p.limits[0]
-        if b > p.limits[1]:
-            b = p.limits[1]
-
-        p.value_range = [a, b]
+        summary = {
+            'value_max': ch[self.best_loc_post],
+            'value_mean': np.mean(ch),
+            'value_median': np.median(ch),
+            'value_max_lk': ch[self.best_loc_like],
+        }
+        for level, mass in enumerate(CONFIDENCE_MASSES, 1):
+            low, high = hdi_of_samples(ch, mass)
+            summary[f'value_low{level}'] = low
+            summary[f'value_high{level}'] = high
+        assign_parameter_summary(p, ch[self.best_loc_post], np.std(ch), summary)
 
 
     def _set_posteriors(self):
-        # TODO postprocess config dict?
-        subscript_nums = ['', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉']
-        if self.posterior_fit_method == 'GM':
+        if self.posterior_fit_method == 'GM' and self.gaussian_mixtures_fit:
             self._set_gaussian_mixtures(self.chain[0], self.extra_chains)
-            for b in self.blocks__:
-                for p in b[b.C_]:
-                    p.posterior = p.GM_parameter
-                    if p.GM_parameter.n_components == 1:
-                        mu = np.round(p.GM_parameter.mixture_mean, 3)
-                        sig = np.round(p.GM_parameter.mixture_sigma, 3)
-                        p.display_posterior = f'~𝓝 ({mu}, {sig})'
-                    elif p.GM_parameter.n_components > 1:
-                        mu = np.round(p.GM_parameter.mixture_mean, 3)
-                        sig = np.round(p.GM_parameter.mixture_sigma, 3)
-
-                        p.display_posterior = f'𝛴{subscript_nums[p.GM_parameter.n_components]}~~𝓝 ({mu}, {sig})'
-                    else:
+            for block in self.blocks__:
+                parameters = list(block[block.C_])
+                parameters.extend(parameter for parameter in block.additional_parameters
+                                  if parameter.has_posterior)
+                for parameter in parameters:
+                    parameter.posterior = parameter.GM_parameter
+                    display = format_mixture_posterior(parameter.GM_parameter)
+                    if display is None:
                         print('Something really weird is going on! Error 110.')
-                for p in b[b.A_]:
-                    p.posterior = p.GM_parameter
-                    p.display_posterior = '~𝛿 (x - {p.value})'
-
-                for p in b.additional_parameters:
-                    if p.has_posterior:
-                        p.posterior = p.GM_parameter
-                        if p.GM_parameter.n_components == 1:
-                            mu = np.round(p.GM_parameter.mixture_mean, 3)
-                            sig = np.round(p.GM_parameter.mixture_sigma, 3)
-                            p.display_posterior = f'~𝓝 ({mu}, {sig})'
-                        elif p.GM_parameter.n_components > 1:
-                            mu = np.round(p.GM_parameter.mixture_mean, 3)
-                            sig = np.round(p.GM_parameter.mixture_sigma, 3)
-
-                            p.display_posterior = f'𝛴{subscript_nums[p.GM_parameter.n_components]}~~𝓝 ({mu}, {sig})'
-                        else:
-                            print('Something really weird is going on! Error 110.')
-
-                    pass
-            pass
+                    else:
+                        parameter.display_posterior = display
+                for parameter in block[block.A_]:
+                    parameter.posterior = parameter.GM_parameter
+                    parameter.display_posterior = '~𝛿 (x - {p.value})'
 
 
     def _set_gaussian_mixtures(self, cold_chain, extra_chains):
@@ -2060,7 +2181,7 @@ class emp_counsil(object):
 
         # TODO acceptance fraction with discard!!
         discard0 = self.reddemcee_discard
-        nsteps0 = self.engine_config['setup'][-1]
+        nsteps0 = self.sampler_setup.nsteps
 
         mean_af = np.mean(self.sampler.acceptance_fraction, axis=1)
 
@@ -2079,29 +2200,14 @@ class emp_counsil(object):
             
 
     def _print_3_statistics(self):
-        tabh_2 = ['Statistic                 ', 'Value']
-
-        tab_2 = [['Posterior  ln(P) (max)  : ', '{:.3f}'.format(self.post_max)],
-                 ['Likelihood ln(L) (max)  : ', '{:.3f}'.format(self.like_max)],
-                 ['Bayes Factor            : ', '{:.3f}'.format(self.BayesFactor)],
-
-                 ['BIC                     : ', '{:.3f}'.format(self.BIC)],
-                 ['AIC                     : ', '{:.3f}'.format(self.AIC)],
-                 ['DIC                     : ', '{:.3f}'.format(self.DIC)],
-                 ['HQIC                    : ', '{:.3f}'.format(self.HQIC)],
-                 ['χ²                      : ', '{:.3f}'.format(self.chi2)],
-                 ['Reduced χ²              : ', '{:.3f}'.format(self.chi2_red)],
-                 ['RMSE                    : ', '{:.3f}'.format(self.RMSE)],
-                 ['RMSi                    : ', f'{np.round(self.RMSi, 3)}'],
-                 ['Weights (RMS)           : ', f'{np.round(self.Weights, 3)}'],
-                 ]
-        
+        attributes = list(CONSOLE_STATISTICS)
         if self.switch_evidence:
-            x = [['Evidence   ln(Z)        : ', '%.3f +- %.3f' % self.evidence]]
-            tab_2 = np.vstack([x, tab_2])
-
+            attributes.insert(0, 'evidence')
+        if not self._joint_settings:
+            attributes.append('BayesFactor')
+        rows = statistic_rows(self, attributes)
         self.logger._add_subtitle('Statistical Details', double=True, postprocess=True)
-        self.logger(tabulate(tab_2, headers=tabh_2))
+        self.logger(tabulate(rows, headers=['Statistic                 ', 'Value']))
         self.logger.dline()
 
 
@@ -2121,55 +2227,14 @@ class emp_counsil(object):
 
 
     def _save_simple_stats(self):
-        stats_log = np.array(['logZ',
-                                'logP',
-                                'logL',
-                                'BIC ',
-                                'AIC ',
-                                'X²  ',
-                                'X²v ',
-                                'RMSE',
-                                'RMSi',
-                                'Weights',
-                                ])
-        stats_log = np.vstack([stats_log,
-                        ['%.3f +- %.3f' % self.evidence,
-                        '{:.3f}'.format(self.post_max),
-                        '{:.3f}'.format(self.like_max),
-                        '{:.3f}'.format(self.BIC),
-                        '{:.3f}'.format(self.AIC),
-                        '{:.3f}'.format(self.chi2),
-                        '{:.3f}'.format(self.chi2_red),
-                        '{:.3f}'.format(self.RMSE),
-                        f'{np.round(self.RMSi, 3)}',
-                        f'{np.round(self.Weights, 3)}',
-                        ],
-                        ])
-        
-        np.savetxt(f'{self.saveplace}/tables/stats.dat', stats_log.T, fmt='%s', delimiter='\t')
-
-        stat_box_names = np.array([r'$\log{Z}$',
-                                   r'$\log{P}$',
-                                   r'$\log{L}$',
-                                    'BIC ',
-                                   r'$chi^{2}_{\nu}$',
-                                    'RMSE'])
-        stat_box_value = np.array([f"{self.evidence[0]:.3f} \\pm {self.evidence[1]:.3f}",
-                                   f'{self.post_max:.3f}',
-                                   f'{self.like_max:.3f}',
-                                   f'{self.BIC:.3f}',
-                                   f'{self.chi2_red:.3f}',
-                                   f'{self.RMSE:.3f}'])
-        stat_box = [stat_box_names,
-                    stat_box_value]
-        stat_box = adjust_table_tex(stat_box, rounder=12)
-        stat_box_header = ['Stat', 'Value']
-
-        df0 = pd.DataFrame(np.array(stat_box).T, columns=stat_box_header)
-        
-        latex_table = df0.to_latex(index=False, escape=False)
-        with open(f'{self.saveplace}/tables/stats.tex', 'w') as f:
-            f.write(latex_table)
+        rows = statistic_rows(self, DATA_STATISTICS, output='data')
+        np.savetxt(f'{self.saveplace}/tables/stats.dat', rows,
+                   fmt='%s', delimiter='\t')
+        latex_rows = statistic_rows(self, LATEX_STATISTICS, output='latex')
+        columns = adjust_table_tex([np.array(column) for column in zip(*latex_rows)], rounder=12)
+        frame = pd.DataFrame(np.array(columns).T, columns=['Stat', 'Value'])
+        with open(f'{self.saveplace}/tables/stats.tex', 'w') as stream:
+            stream.write(frame.to_latex(index=False, escape=False))
 
 
     def _save_simple_fit(self):
@@ -2182,102 +2247,28 @@ class emp_counsil(object):
 
 
     def _save_chain_summary(self):
-        cs_names = self.model.get_attr_param('name', flat=True)
-        max_length = max(len(item) for item in cs_names)
-        cs_names = np.array([item.ljust(max_length) for item in cs_names])
-        #summary_rounder = 8
-        #attrs = ["value_max_lk", "value_max", "value_mean", "sigma",
-        #         "value_low3", "value_low2", "value_low1",
-        #         "value_median", "value_high1", "value_high2", "value_high3"]
-        #get = self.model.get_attr_param
-
-
-        cs = np.array([cs_names,
-            np.round(self.model.get_attr_param('value_max_lk', flat=True), 8),
-            np.round(self.model.get_attr_param('value_max', flat=True), 8),
-            np.round(self.model.get_attr_param('value_mean', flat=True), 8),
-            np.round(self.model.get_attr_param('sigma', flat=True), 8),
-            np.round(self.model.get_attr_param('value_low3', flat=True), 8),
-            np.round(self.model.get_attr_param('value_low2', flat=True), 8),
-            np.round(self.model.get_attr_param('value_low1', flat=True), 8),
-            np.round(self.model.get_attr_param('value_median', flat=True), 8),
-            np.round(self.model.get_attr_param('value_high1', flat=True), 8),
-            np.round(self.model.get_attr_param('value_high2', flat=True), 8),
-            np.round(self.model.get_attr_param('value_high3', flat=True), 8),
-            ])
-        
-
-        for b in self.model:
-            if len(b.additional_parameters):
-                mask = [x.has_posterior for x in b.additional_parameters]
-                for p in np.array(b.additional_parameters)[mask]:
-                    h = np.array([p.name.ljust(max_length),
-                         np.round(p.value_max_lk, 8),
-                         np.round(p.value_max, 8),
-                         np.round(p.value_mean, 8),
-                         np.round(p.sigma, 8),
-                         np.round(p.value_low3, 8),
-                         np.round(p.value_low2, 8),
-                         np.round(p.value_low1, 8),
-                         np.round(p.value_median, 8),
-                         np.round(p.value_high1, 8),
-                         np.round(p.value_high2, 8),
-                         np.round(p.value_high3, 8),
-                         ])[:, None]
-                    cs = np.hstack([cs, h]).tolist()
-                    
-
-
-        cs_header=['Parameter',
-                   'MaxLogl  ',
-                   'MaxPost  ',
-                   'Mean     ',
-                   'Std      ',
-                   '00.27    ',
-                   '04.55    ',
-                   '31.73    ',
-                   'Median   ',
-                   '68.26    ',
-                   '95.44    ',
-                   '99.73    ',
-                    ]
-        
+        ordinary = list(iter_report_parameters(self.model, include_additional=False))
+        width = max(len(parameter.name) for parameter in ordinary)
+        attributes, headers = zip(*CHAIN_SUMMARY_COLUMNS)
+        rows = []
+        for parameter in iter_report_parameters(self.model):
+            row = [parameter.name.ljust(width)]
+            row.extend(np.round(getattr(parameter, attribute), 8)
+                       for attribute in attributes[1:])
+            rows.append(row)
         np.savetxt(f'{self.saveplace}/tables/chain_summary.dat',
-                    np.vstack([cs_header, np.array(cs).T]),
-                    fmt='%s',
-                    delimiter='\t')
+                   np.vstack([headers, rows]), fmt='%s', delimiter='\t')
 
 
     def _save_latex(self):
-        # save param_minimal.dat
-        par_box_names = self.model.get_attr_param('name', flat=True)
+        parameters = list(iter_report_parameters(self.model))
+        par_box_names, ranges, values = parameter_columns(
+            parameters, ('name', 'value_range', 'value_max'))
+        par_box_names = np.asarray(par_box_names)
+        v0 = np.asarray(ranges)[:, 0]
+        v1 = np.asarray(values)
+        v2 = np.asarray(ranges)[:, 1]
 
-        v0 = np.array(self.model.get_attr_param('value_range', flat=True))[:, 0]
-        v1 = self.model.get_attr_param('value_max', flat=True)
-        v2 = np.array(self.model.get_attr_param('value_range', flat=True))[:, 1]
-
-
-    
-
-        par_box_names_a = []
-        v0_a = []
-        v1_a = []
-        v2_a = []
-        for b in self.model:
-            if len(b.additional_parameters):
-                mask = [x.has_posterior for x in b.additional_parameters]
-                for p in np.array(b.additional_parameters)[mask]:
-                    par_box_names_a.append(p.name)
-                    v0_a.append(p.value_range[0])
-                    v1_a.append(p.value_max)
-                    v2_a.append(p.value_range[1])
-
-        if par_box_names_a:
-            par_box_names.extend(par_box_names_a)
-            v0 = np.append(v0, v0_a)
-            v1 = np.append(v1, v1_a)
-            v2 = np.append(v2, v2_a)
-            
         par_box = [par_box_names,
                     v0,
                     v1,
@@ -2327,7 +2318,7 @@ class emp_counsil(object):
 
 
 class Simulation(emp_retainer, model_manager,
-                 emp_painter, emp_scribe, emp_stats, emp_counsil):
+                 emp_painter, emp_scribe, emp_stats, emp_counsil, ActivityWorkflow):
     def __init__(self):
         self.time_init = time.time()
 
@@ -2346,34 +2337,166 @@ class Simulation(emp_retainer, model_manager,
         self._init_criteria()
         self._stat_holder_update()
 
-        self._sampler_config()
+        self._init_activity_config()
 
+
+    @property
+    def hipparcos(self):
+        """Deprecated compatibility input; use astrometry_mode instead."""
+        return self._hipparcos_compat
+
+    @hipparcos.setter
+    def hipparcos(self, value):
+        import warnings
+        if value is not None:
+            warnings.warn('sim.hipparcos is deprecated; use sim.astrometry_mode',
+                          DeprecationWarning, stacklevel=2)
+        self._hipparcos_compat = value
 
     def load_data(self, folder_name):
-        self.starname = folder_name
-        self.data_wrapper = DataWrapper(folder_name,
-                                        read_loc=self.read_loc,
-                                        include=self.include_data)
+        """Load selected measurements and their astrometric reference metadata.
+
+        ``astrometry_mode`` selects ``GOST`` (legacy Hip2 + Gaia DR2/DR3),
+        ``none`` (Gaia DR4 without Hipparcos), ``hip2_iad_recalibrated`` or
+        ``catalogue``. Joint inputs are discovered locally, with loader metadata
+        in ``AM/astrometry.json`` and optional prepared-object overrides in
+        ``joint_astrometry_inputs``. Missing files identify the selected mode.
+        ``rv_time_scale`` determines the orbital clock; native catalogue and
+        reference/space-motion epochs retain their own timing conventions.
+
+        ``astrometry_data`` selects HIPP2 IAD, Gaia catalogues, and GDR4 IAD;
+        with ``astrometry_mode=None``, ``astrometry_data=None`` prefers GDR4 IAD
+        with available HIPP2 IAD, otherwise selecting
+        the DR2/DR3 catalogue path when GOST is present.
+        Raw ``*_gdr4.csv`` takes precedence over compatibility ``*_gdr4.abs``;
+        its CCD arrays, quality filters and absolute AL convention are prepared
+        internally using ``astrometry_iad_options['GDR4']``.
+        ``astrometry_solutions`` supplies named reference solutions, while
+        ``astrometry_reference`` chooses the shared fit reference.
+        """
+        plan = self._resolve_astrometry_load(folder_name)
+        wrapper = DataWrapper(
+            folder_name, read_loc=self.read_loc,
+            activity_config=self.pre_analysis_config.get('input', {}) if self.pre_analysis else None,
+            include=plan.include, astrometry_data=plan.selection,
+            astrometry_solutions=self.astrometry_solutions,
+            astrometry_iad_options=self.astrometry_iad_options,
+            astrometry_reference=plan.reference)
+        self._apply_astrometry_load_plan(plan, folder_name, wrapper)
         self.logger('\n')
 
         for m in self.data_wrapper:
+            setattr(self, f"switch_{m['KEY']}", bool(m['use']))
             if m['use']:
-                setattr(self, f"switch_{m['KEY']}", True)
                 self.logger(m['logger_msg'], center=True, c='blue')
             self.logger('\n')
 
-
-        if self.data_wrapper['RV']['use']:
+        self.my_data = None
+        self.nins__ = 0
+        self.cornums = []
+        self.my_data_common_t = self.data_wrapper['AM'].get('common_t')
+        if self.switch_RV:
             self._load_data_RV()
 
-        if self.switch_AM == True:
-            self.switch_inclination = True            
-            self.data_AM = self.data_wrapper['AM']
-        else:
-            self.data_AM = None
+        if plan.mode is not None:
+            if not self.switch_RV:
+                raise ValueError('Joint Gaia DR4 modelling requires RV measurements')
+            rv_times = self.my_data['BJD'].to_numpy(dtype=float)
+            phase_epoch = float(self.my_data_common_t)
+            self._joint_settings = dict(mode=plan.mode, datasets=plan.datasets, reference=plan.anchor,
+                                        reference_metadata=dict(self.astrometry_reference),
+                                        rv_time_scale=self.rv_time_scale,
+                                        phase_epoch=phase_epoch, rv_times=rv_times)
+            self.data_wrapper['AM'].update(use=True, joint_astrometry=self._joint_settings)
+            self.switch_AM = True
+            self.logger(f'Astrometry mode = {plan.mode}. Measurements = RV, ' + ', '.join(plan.datasets))
+
+        elif self.switch_AM and self.astrometric_noise:
+            raise ValueError('Automatic legacy astrometry uses legacy noise parameters; '
+                             'select an explicit joint astrometry_mode to use astrometric_noise')
+
+        self.data_wrapper['AM']['orbit_time_scale'] = self.rv_time_scale
+        self.data_wrapper['AM']['astrometry_mode'] = plan.selected_mode
+
+        self.switch_inclination = bool(self.switch_AM)
+        self.data_AM = self.data_wrapper['AM'] if self.switch_AM else None
 
         # TODO: make sure inputs correspond with RV|AM|PM
-        self.SmartSetter = SmartSetter(self.my_data)
+        self.SmartSetter = SmartSetter(self.my_data, data_AM=self.data_AM)
+        if self.pre_analysis:
+            self.run_pre_analysis()
+
+
+    def _resolve_astrometry_load(self, folder_name):
+        """Validate selections and resolve inputs without replacing loaded state."""
+        validate_time_scale(self.rv_time_scale)
+        selected_mode = self.astrometry_mode
+        if self.hipparcos is not None:
+            if not isinstance(self.hipparcos, dict) or set(self.hipparcos) != {'mode'}:
+                raise ValueError('hipparcos must contain one mode field; use astrometry_mode')
+            legacy_mode = self.hipparcos['mode']
+            if selected_mode is not None and selected_mode != legacy_mode:
+                raise ValueError('Conflicting astrometry_mode and deprecated hipparcos.mode')
+            selected_mode = legacy_mode
+        if selected_mode is not None:
+            validate_astrometry_mode(selected_mode, allow_gost=True)
+        if self.blocks__ and (self._joint_settings or selected_mode is not None):
+            raise ValueError('Use a new Simulation to load data after building a joint model')
+        mode = None
+        datasets = anchor = None
+        resolved, automatic = {}, {}
+        automatic_reference = None
+        if not isinstance(self.joint_astrometry_inputs, dict):
+            raise ValueError('joint_astrometry_inputs must be a mapping')
+        supplied = {key: value for key, value in self.joint_astrometry_inputs.items()
+                    if key not in self._automatic_joint_inputs
+                    or value is not self._automatic_joint_inputs[key]}
+        supplied_reference = self.astrometry_reference
+        if supplied_reference is self._automatic_astrometry_reference:
+            supplied_reference = None
+        selection = self.astrometry_data
+        include = self.include_data
+        directory = Path(self.read_loc) / 'datafiles' / folder_name / 'AM'
+        if selected_mode == 'GOST':
+            if supplied:
+                raise ValueError('astrometry_mode=GOST and joint_astrometry_inputs are mutually exclusive')
+            if selection and DataWrapper._am_selection(selection) != DataWrapper._am_selection(GOST_SELECTION):
+                raise ValueError('astrometry_mode=GOST conflicts with astrometry_data')
+            require_gost_files(directory)
+            if self.astrometric_noise:
+                raise ValueError('astrometry_mode=GOST uses legacy noise parameters; '
+                                 'astrometric_noise overrides are supported only in joint modes. '
+                                 'Its Gaia catalogue noise is a dimensionless covariance scale.')
+            selection = dict(GOST_SELECTION)
+            include = ['RV', 'AM']
+        elif selected_mode is not None:
+            if self.astrometry_data:
+                raise ValueError('astrometry_mode and legacy astrometry_data selections are mutually exclusive')
+            if not {'RV', 'AM'}.issubset(self.include_data):
+                raise ValueError('astrometry_mode requires both RV and AM in include_data')
+            mode = selected_mode
+            datasets, resolved, automatic, anchor_metadata = resolve_joint_inputs(
+                directory, mode, supplied, supplied_reference, self.astrometry_solutions)
+            anchor = reference_state(anchor_metadata)
+            automatic_reference = anchor_metadata if supplied_reference is None else None
+            include = ('RV',)
+        elif supplied:
+            raise ValueError('Set astrometry_mode to activate joint_astrometry_inputs')
+        resolved_reference = supplied_reference if mode is None else anchor_metadata
+        return AstrometryLoadPlan(selected_mode, mode, include, selection, datasets,
+                                  anchor, resolved_reference, resolved, automatic,
+                                  automatic_reference)
+
+
+
+    def _apply_astrometry_load_plan(self, plan, folder_name, wrapper):
+        self.starname = folder_name
+        self.data_wrapper = wrapper
+        self._joint_settings = None
+        self.joint_astrometry_inputs = plan.inputs
+        self._automatic_joint_inputs = plan.automatic_inputs
+        self.astrometry_reference = plan.reference
+        self._automatic_astrometry_reference = plan.automatic_reference
 
 
     def _load_data_RV(self):
@@ -2394,10 +2517,7 @@ class Simulation(emp_retainer, model_manager,
 
         self.cornums = self.data_wrapper['RV']['nsai']
 
-        if self.switch_SA:
-            if np.sum(self.cornums) > 0:
-                pass
-        else:
+        if not self.switch_SA:
             self.my_data = self.my_data[['BJD', 'RV', 'eRV', 'Flag']]
             self.cornums = [0 for _ in self.cornums]
 
@@ -2458,6 +2578,9 @@ class Simulation(emp_retainer, model_manager,
 
 
         self.engine_config = {'setup':np.array([5, 100, 500, 2]),
+                              'vectorised':False,
+                              'gp_chunk_size':1024,
+                              'gp_solver':'celerite',
                               'ntemps':5,
                               'betas':None,
                               'moves':None,
@@ -2479,9 +2602,22 @@ class Simulation(emp_retainer, model_manager,
         
 
     def update_model(self):
+        if self._joint_settings:
+            for block in self.blocks__:
+                if block.type_ == 'JointAstrometry':
+                    for parameter in block:
+                        validate_joint_noise_parameter(parameter)
+                        if (getattr(parameter, 'noise_kind', None) == 'jitter'
+                                and parameter.noise_mission == 'gaia'
+                                and self._joint_settings['datasets']['Gaia DR4'].provenance.get(
+                                    'agis_excess_noise_policy') == 'baseline'
+                                and parameter.fixed != 0.0):
+                            raise ValueError('Gaia AGIS excess noise in the baseline requires fixed zero Gaia jitter')
         self.model = ReddModel(self.blocks__,
                                data_RV=self.my_data,
                                data_AM=self.data_AM)
+        self.model.target_name = self.starname
+        self.model.output_base = self.save_loc
         self.model.instrument_names_RV = self.instrument_names_RV
         self.model.refresh__()
 
@@ -2500,6 +2636,74 @@ class Simulation(emp_retainer, model_manager,
 
         #self.model.model_constants['cornums'] = list(self.cornums)
 
+    def prepare_joint_model(self, n_planets=1):
+        """Build and return the configured joint model without starting a sampler."""
+        if not self._joint_settings:
+            raise ValueError('Load data with astrometry_mode before preparing a joint model')
+        if not isinstance(n_planets, (int, np.integer)) or n_planets < 0:
+            raise ValueError('n_planets must be a nonnegative integer')
+        if self.blocks__ and self._joint_prepared_nplanets != n_planets:
+            raise ValueError('Use a new Simulation to prepare a different initial planet count')
+        self.k_start = n_planets
+        self._autorun_add_blocks()
+        self._joint_prepared_nplanets = n_planets
+        self.apply_conditions()
+        self.update_model()
+        return self.model
+
+    def joint_astrometry_report(self, theta=None):
+        """Return provenance, parameter priors and component likelihoods at a free vector."""
+        settings = self._joint_settings
+        if not settings or not isinstance(self.model, ReddModel):
+            raise ValueError('Prepare or sample the joint model before requesting its report')
+        if theta is None:
+            theta = getattr(self, 'fit_max', None)
+        theta = np.asarray(theta, dtype=float)
+        if theta.shape != (self.model.ndim__,):
+            raise ValueError('Pass one value per free parameter, in model order')
+
+        # Deterministic evaluations execute the same model and likelihood
+        # source used by both samplers.
+        if getattr(self, '_joint_sampled_model', None) is self.model:
+            runtime = vars(self._temp_model_module)
+        else:
+            from io import StringIO
+            runtime = {'np': np, 'pd': pd}
+            if self.saveplace is None:
+                self.saveplace = create_directory_structure(
+                    self.starname, base_path=self.save_loc, k=self.kplanets__)
+                self._reserved_saveplace = self.saveplace
+            generated = Path(self.model.write_model(self.saveplace, tail='_report')).read_text()
+            constants = '\n'.join(f'{k} = {v}' for k, v in self.model.get_constants().items())
+            dependencies = '\n'.join(self.model.get_dependencies())
+            likelihood = StringIO()
+            self._write_likelihood(likelihood)
+            exec('\n'.join((dependencies, constants, generated, likelihood.getvalue())), runtime)
+
+        components = runtime['loglike_AM_components'](theta, return_diagnostics=True)
+        datasets = {'RV': {'ndata': len(self.my_data), 'files': self.data_wrapper['RV']['labels'],
+                           'time_scale': settings['rv_time_scale'], 'instrument_names': self.instrument_names_RV,
+                           'observation_hash': sha256(self.my_data.to_csv(index=False).encode()).hexdigest()}}
+        datasets.update({name: term.describe() for name, term in runtime['joint_astrometry'].terms.items()})
+        values = {'RV': float(runtime['loglike_RV'](theta))}
+        values.update({name: info['loglike'] for name, info in components.items()})
+        parameters = [
+            {'name': p.name, 'unit': p.unit, 'prior': p.prior,
+             'limits': p.limits if p.fixed is None else None, 'prior_args': p.prargs,
+             'fixed': p.fixed is not None,
+             'value': float(theta[p.cpointer]) if p.fixed is None else float(p.fixed)}
+            for block in self.model for p in block
+        ]
+        return {'mode': settings['mode'], 'datasets': datasets, 'parameters': parameters,
+                'reference': settings['reference_metadata'],
+                'phase_epoch_jd': settings['phase_epoch'],
+                'orbit_time_scale': settings['rv_time_scale'],
+                'log_likelihood': values,
+                'log_evidence': list(self.evidence) if np.isfinite(self.evidence).all() else None,
+                'astrometric_noise': {
+                    name: {key: info[key] for key in ('jitter_mas', 'error_scale', 'failure')}
+                    for name, info in components.items()
+                }}
 
     def autorun(self, k_start=0, k_end=10):
         self.k_start = k_start
@@ -2540,7 +2744,8 @@ class Simulation(emp_retainer, model_manager,
             #self.logger._add_subtitle('~~~~~~~~~~~~~~~')
             self._set_init_pos()
 
-            self._constrain_next_run()
+            if not self._joint_settings:
+                self._constrain_next_run()
 
             self._load_next_model()
 
@@ -2569,6 +2774,8 @@ class Simulation(emp_retainer, model_manager,
 
 
     def _prepare_run(self):
+        if not (self.switch_RV or self.switch_AM):
+            raise ValueError('No RV or astrometry measurements are enabled')
         self.debug.debug_snapshot()
         self.debug(f'run  : begin | {time.time()-self.time_init}')
 
@@ -2584,7 +2791,10 @@ class Simulation(emp_retainer, model_manager,
         self.sampler = None
         # BURN-IN and THIN
 
-        self.saveplace = create_directory_structure(self.starname, base_path=self.save_loc, k=self.kplanets__, first=self.switch_first_run)
+        reserved = getattr(self, '_reserved_saveplace', None)
+        self.saveplace = reserved or create_directory_structure(
+            self.starname, base_path=self.save_loc, k=self.kplanets__, first=self.switch_first_run)
+        self._reserved_saveplace = None
         self.saveplace_run = self.saveplace.split('/')[-2]
         # Merge general plot dict with each 
         for plot_dict in self.plot_all_list:
@@ -2594,13 +2804,16 @@ class Simulation(emp_retainer, model_manager,
         self.temp_script = f'temp_script_{self.starname}_{self.saveplace_run}.py'
 
         self.apply_conditions()
+        if self.pre_analysis:
+            self._activity_prepare_initialization()
+            self._activity_capture_priors()
         self.update_model()
 
         getattr(self, f'_prepare_run_{self.engine__.__name__}')()
         
 
     def _prepare_run_reddemcee(self):
-        ntemps, nwalkers, nsweeps, nsteps = self.engine_config['setup']
+        ntemps, nwalkers, nsweeps, nsteps = self.sampler_setup
         niter = int(nsteps * nsweeps)
         if type(self.run_config['burnin']) == float:
             self.reddemcee_discard = int(self.run_config['burnin']*niter)
@@ -2609,10 +2822,6 @@ class Simulation(emp_retainer, model_manager,
         elif self.run_config['burnin'] is None:
             self.reddemcee_discard = 0
 
-        if False:#self.run_config['adaptation_batches']:
-            adapt_iter = self.run_config['adaptation_nsweeps'] * nsteps
-            self.adaptation_niter = self.run_config['adaptation_batches'] * adapt_iter
-            self.reddemcee_discard += self.adaptation_niter
 
         self.reddemcee_thin = self.run_config['thin']
 
@@ -2624,10 +2833,10 @@ class Simulation(emp_retainer, model_manager,
         self.ptformargs1 = []
         for b in self.blocks__:
             for p in b[b.C_]:
+                if self._joint_settings and p.prior not in (
+                        'Uniform', 'Normal', 'Isotropic', 'Jeffreys', 'LogUniform'):
+                    raise ValueError(f'Dynesty does not support the {p.prior} prior for {p.name}')
                 # PERIOD AS LOG
-                if False:
-                    if p.name[:3] == 'Per':
-                        p.prior = 'Jeffreys'
 
                 if p.ptformargs == None:
                     l, h = p.limits
@@ -2653,10 +2862,11 @@ class Simulation(emp_retainer, model_manager,
         Loads the sampler from script to emp.
         '''
         # Constants for run
-        ntemps, nwalkers, nsweeps, nsteps = self.engine_config['setup']
+        ntemps, nwalkers, nsweeps, nsteps = self.sampler_setup
         
         # Assert
-        assert self.nins__ == len(self.instrument_names_RV), f'instrument_names should have {self.nins__} items'
+        if self.switch_RV:
+            assert self.nins__ == len(self.instrument_names_RV), f'instrument_names should have {self.nins__} items'
         if self.engine_config['betas'] is not None:
             assert len(self.engine_config['betas']) == ntemps, f'betas should have {ntemps} items'
         # Write Script
@@ -2669,50 +2879,60 @@ class Simulation(emp_retainer, model_manager,
         self.debug(f'run  : os <run temp_script.py> | {time.time()-self.time_init}')
         self.logger('Generating Samples', center=True, save=False, c='green', attrs=['reverse'])
         self.logger.line()
-        os.system(f'ipython {self.temp_script}')
+        if self._joint_settings:
+            run_subprocess([sys.executable, str(self._temp_script_path())], check=True)
+        else:
+            run_subprocess(['ipython', str(self._temp_script_path())], check=True)
 
 
     def _run_engine_dynesty(self):
         self.write_script()
 
         # RUN SAMPLER
-        os.system(f'ipython {self.temp_script}')
+        if self._joint_settings:
+            run_subprocess([sys.executable, str(self._temp_script_path())], check=True)
+        else:
+            run_subprocess(['ipython', str(self._temp_script_path())], check=True)
 
         
     def _run_clean(self):
-        # temp script
+        # Generated files and backends are written directly to their destinations.
         self.debug(f'clean_run() : CLEANING.. | {time.time()-self.time_init}')
-        os.system(f'mv {self.temp_script} {self.saveplace}/temp/{self.temp_script}')
-
-        # backends
-        if self.engine__.__name__ == 'reddemcee':
-            os.system(f'mv {self.backend_name}.h5 {self.saveplace}/restore/backends/{self.backend_name}.h5')
-            for t in range(self.engine_config['setup'][0]):
-                os.system(f'mv {self.backend_name}_{t}.h5 {self.saveplace}/restore/backends/{self.backend_name}_{t}.h5')
-
-        if self.engine__.__name__ == 'dynesty':
-            os.system(f'mv {self.backend_name}.pkl {self.saveplace}/restore/backends/{self.backend_name}.pkl')
-
         gc.collect()
 
 
     def _autorun_check(self):
         self.debug(f'run_auto : INIT run_auto | {time.time()-self.time_init}')
         assert self.k_start <= self.k_end, f'Invalid keplerian starting point: ({self.k_start}, {self.k_end})'
+        if self._joint_settings and self._crit_current == 'BayesFactor':
+            raise ValueError('Choose Evidence or another supported statistic for within-mode model comparisons')
 
 
     def _autorun_add_blocks(self):
         if self.switch_first_run:
+            if self._joint_prepared_nplanets is not None:
+                if self._joint_prepared_nplanets != self.k_start:
+                    raise ValueError('Start autorun at the planet count used by prepare_joint_model')
+                return
+            if self._joint_settings and self.switch_dynamics:
+                raise ValueError('Joint Gaia DR4 modelling uses independent Keplerians; disable switch_dynamics')
+            if self._joint_settings:
+                joint_blocks = JointAstrometryParameters(
+                    self._joint_settings['reference_metadata'], self._joint_settings['datasets'],
+                    self.astrometric_noise)
             if self.switch_RV:
                 self._autorun_add_RV_ins()
 
-                if self.k_start > 0:
-                    for _ in range(self.k_start):
-                        self.add_keplerian()
+            if (self.switch_RV or self.switch_AM) and self.k_start > 0:
+                for _ in range(self.k_start):
+                    self.add_keplerian()
 
             if self.switch_AM:
-                self.add_offset_am()
-                self.add_jitter_am()
+                if self._joint_settings:
+                    self.blocks__.extend(joint_blocks)
+                else:
+                    self.add_offset_am()
+                    self.add_jitter_am()
 
 
     def _autorun_add_RV_ins(self):
@@ -2782,7 +3002,7 @@ class Simulation(emp_retainer, model_manager,
         
 
     def _clear_samples_reddemcee(self):
-        ntemps = self.engine_config['setup'][0]
+        ntemps = self.sampler_setup.ntemps
         self.chain = np.empty(ntemps, dtype=object)
         self.likes = np.empty(ntemps, dtype=object)
         self.posts = np.empty(ntemps, dtype=object)
@@ -2806,26 +3026,25 @@ class Simulation(emp_retainer, model_manager,
 
 
     def _apply_constrain_sigma(self):
-        for b in self.blocks__:
-            if b.type_ in self.constrain['types']:
-                for p in b[b.C_]:
-                    pval = p.value
-                    psig = p.sigma
+        for block, parameter in self._iter_constraint_parameters():
+            width = self.constrain['sigma'] * parameter.sigma
+            self._apply_constraint_bounds(block, parameter,
+                                          parameter.value - width, parameter.value + width)
 
-                    limf = pval - self.constrain['sigma']*psig
-                    limc = pval + self.constrain['sigma']*psig
+    def _iter_constraint_parameters(self):
+        for block in self.blocks__:
+            if block.type_ in self.constrain['types']:
+                for parameter in block[block.C_]:
+                    yield block, parameter
 
-                    limc = min(limc, p.limits[1])
-                    if (limf < p.limits[0] or
-                        b.type_ == 'Jitter'):
-                        limf = p.limits[0]
-
-                    rang = limc - limf
-
-                    if rang / abs(pval) < self.constrain['tol']:
-                        print(f'Not further constraining {p.name}.')
-                    else:
-                        self.add_condition([p.name, 'limits', [limf, limc]])
+    def _apply_constraint_bounds(self, block, parameter, low, high):
+        high = min(high, parameter.limits[1])
+        if low < parameter.limits[0] or block.type_ == 'Jitter':
+            low = parameter.limits[0]
+        if (high - low) / abs(parameter.value) < self.constrain['tol']:
+            print(f'Not further constraining {parameter.name}.')
+        else:
+            self.add_condition([parameter.name, 'limits', [low, high]])
 
 
     def _apply_constrain_GM(self):
@@ -2847,31 +3066,17 @@ class Simulation(emp_retainer, model_manager,
 
 
     def _apply_constrain_range(self):
-        for b in self.blocks__:
-            if b.type_ in self.constrain['types']:
-                for p in b[b.C_]:
-                    limf = getattr(p, f"value_low{self.constrain['sigma']}")
-                    limc = getattr(p, f"value_high{self.constrain['sigma']}")
-
-                    limc = min(limc, p.limits[1])
-                    if (limf < p.limits[0] or
-                        b.type_ == 'Jitter'):
-                        limf = p.limits[0]
-
-                    rang = limc - limf
-
-                    if rang / abs(p.value) < self.constrain['tol']:
-                        #self.add_condition([p.name, 'fixed', p.value])
-                        print(f'Not further constraining {p.name}.')
-                        pass
-                    else:
-                        self.add_condition([p.name, 'limits', [limf, limc]])
+        for block, parameter in self._iter_constraint_parameters():
+            level = self.constrain['sigma']
+            self._apply_constraint_bounds(
+                block, parameter, getattr(parameter, f'value_low{level}'),
+                getattr(parameter, f'value_high{level}'))
 
 
     def _load_next_model(self):
         # TODO prepare for astrometry
         # TODO add custom list option
-        if self.switch_RV:
+        if self.switch_RV or self.switch_AM:
             self.add_keplerian()
 
         self.update_model()
@@ -2984,6 +3189,8 @@ class Simulation(emp_retainer, model_manager,
             self.plot_trace,            # 8
             self.plot_corner_dfm,
             self.plot_astrometric_model,
+            self.plot_hipparcos,
+            self.plot_gdr4,
         ]
 
 

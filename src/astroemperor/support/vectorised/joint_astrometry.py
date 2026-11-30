@@ -3,10 +3,12 @@
 import kepler
 import numpy as np
 
-from ...joint_astrometry import (
+from ...astrometry.joint_astrometry import (
     AU_M, AUYR_KMS, DAY_S, LOG_2PI, MAS_PER_RAD, YEAR,
-    CatalogueAstrometry, sky_basis,
+    CatalogueAstrometry, physical_orbit_mask, physical_state_mask, sky_basis,
 )
+from ...param_repo import ParameterLayout
+from ...globals import MAS_PER_DEG
 from .astrometry import expand
 
 
@@ -128,6 +130,7 @@ class JointAstrometryModel:
         self.scalar = runtime['loglike_AM']
         self.joint = runtime['joint_astrometry']
         self.fixed = np.asarray(runtime['mod_fixed_'], dtype=object)
+        self.parameter_layout = ParameterLayout(self.fixed)
         dense_size = max((max(term.data.observed.size if term.data.covariance.ndim == 2 else 1,
                               term.calibration_factor.shape[1])
                           for term in self.joint.terms.values()), default=1)
@@ -137,8 +140,8 @@ class JointAstrometryModel:
     def states(self, theta):
         states = np.broadcast_to(self.joint.reference, (len(theta), 7)).copy()
         offsets = theta[:, self.joint.offset_slice]
-        states[:, 0] -= offsets[:, 0] / (3600000. * np.cos(np.deg2rad(states[:, 1])))
-        states[:, 1] -= offsets[:, 1] / 3600000.
+        states[:, 0] -= offsets[:, 0] / (MAS_PER_DEG * np.cos(np.deg2rad(states[:, 1])))
+        states[:, 1] -= offsets[:, 1] / MAS_PER_DEG
         states[:, 2:5] -= offsets[:, 2:5]
         states[:, 5] = theta[:, self.joint.velocity_index]
         return states
@@ -146,11 +149,9 @@ class JointAstrometryModel:
     def _components(self, theta):
         states = self.states(theta)
         orbits = [theta[:, indices] for indices in self.joint.orbit_slices]
-        physical = np.isfinite(states).all(axis=1) & (states[:, 2] > 0) & (abs(states[:, 1]) < 90)
+        physical = physical_state_mask(states)
         for orbit in orbits:
-            physical &= (np.isfinite(orbit).all(axis=1) & (orbit[:, 0] > 0)
-                         & (orbit[:, 1] >= 0) & (orbit[:, 3] >= 0) & (orbit[:, 3] < 1)
-                         & (orbit[:, 5] > 0) & (orbit[:, 5] < np.pi))
+            physical &= physical_orbit_mask(orbit)
         result = {}
         for name, term in self.joint.terms.items():
             jitter, scale = theta[:, list(self.joint.noise_indices[name])].T
@@ -171,7 +172,7 @@ class JointAstrometryModel:
         return result
 
     def components(self, theta):
-        theta = expand(theta, self.fixed)
+        theta = expand(theta, self.parameter_layout)
         result = {name: np.empty(len(theta)) for name in self.joint.terms}
         for start in range(0, len(theta), self.chunk_size):
             stop = start + self.chunk_size

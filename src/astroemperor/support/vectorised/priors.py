@@ -3,6 +3,8 @@
 from functools import wraps
 
 import numpy as np
+
+from ...param_repo import ParameterLayout
 from scipy.stats import beta as beta_distribution
 
 from ...math_utils import cps
@@ -124,10 +126,7 @@ def vectorised_prior(scalar, blocks, fixed, mixtures):
     terms, pairs of squared components or orbital metadata for derived terms.
     Block-level rejection follows the scalar generated prior's ordering.
     """
-    fixed = np.asarray(fixed, dtype=object)
-    free = fixed == None
-    nfree = int(np.sum(free))
-    fixed_values = fixed[~free].astype(float)
+    layout = ParameterLayout(fixed)
     gaussian_box = _gaussian_box_terms(blocks)
 
     @wraps(scalar)
@@ -135,13 +134,9 @@ def vectorised_prior(scalar, blocks, fixed, mixtures):
         theta = np.asarray(theta, dtype=float)
         if theta.ndim == 1:
             return scalar(theta)
-        if theta.ndim != 2 or theta.shape[1] != nfree:
-            raise ValueError(f'Expected (npoints, {nfree}) free parameters')
-        if nfree != len(fixed):
-            full = np.empty((len(theta), len(fixed)))
-            full[:, free] = theta
-            full[:, ~free] = fixed_values
-            theta = full
+        if theta.ndim != 2:
+            raise ValueError(f'Expected (npoints, {layout.nfree}) free parameters')
+        theta = layout.expand(theta, allow_full=False)
         if gaussian_box is not None:
             indices, lower, upper, normal_indices, means, sigmas, constant = gaussian_box
             parameters = theta[:, indices]

@@ -10,11 +10,12 @@
 # **DEB  : debugging needed in this part
 # **DEL  : DELETE AT SOME POINT
 
-import contextlib
-import sys, os
+import ast
+import io
+import os
 import logging
+from pathlib import Path
 from copy import deepcopy
-from importlib import reload, import_module
 
 import gc
 from multiprocessing import Pool
@@ -30,24 +31,60 @@ from tqdm import tqdm
 
 from .emp_model import ReddModel
 from .globals import _PLATFORM_SYSTEM, _CORES
-from .block_repo import *
-from .qol_utils import *
-from .math_utils import *
+from .qol_utils import (create_directory_structure, fold_dataframe,
+                        get_run_temp_directory, get_support, load_generated_module)
+from .math_utils import running
+from .plotting_utils import format_sky_axis, set_spine_width
 
 from reddcolors import Palette
 
-import multiprocessing
-if _PLATFORM_SYSTEM == 'Darwin':
-    #multiprocessing.set_start_method('spawn')
-    pass
-
-if True:
-    matplotlib.use('Agg')
+matplotlib.use('Agg')
 
 rc = Palette()
 
 cor_ = ['C0', 'C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C9']
 Color_Cycler = np.array(cor_*5)
+
+
+def _continuum_frame(times):
+    """Construct the common model-evaluation frame used by RV plots."""
+    grid = np.linspace(times.min(), times.max(), 5000)
+    return pd.DataFrame({'BJD': grid, 'RV': np.zeros_like(grid),
+                         'eRV': np.ones_like(grid), 'eRV_og': np.ones_like(grid),
+                         'residuals': np.zeros_like(grid)})
+
+
+def _rv_errorbars(axes, data, error_column, color, style, label=None):
+    """Draw the same observation uncertainties on the RV and residual panels."""
+    for axis, column in zip(axes, ('RV', 'residuals')):
+        labels = {'label': label} if column == 'RV' and label is not None else {}
+        axis.errorbar(data['BJD'], data[column], data[error_column],
+                      c=color, **labels, **style)
+
+
+def _histogram_bins(values):
+    """Retain the historical count immediately before an empty bin appears."""
+    count = 5
+    while count < len(values):
+        frequencies, _ = np.histogram(values, bins=count)
+        if (frequencies == 0).any():
+            break
+        count += 1
+    return count - 1
+
+
+def _run_plot_batch(tasks, ncores):
+    """Complete one bounded plotting batch and release its plotting resources."""
+    if not tasks:
+        return
+    try:
+        with Pool(ncores) as pool:
+            for _ in tqdm(pool.imap_unordered(make_block_plot, tasks), total=len(tasks)):
+                pass
+    finally:
+        pl.close('all')
+        gc.collect()
+
 
 def hex2rgb(hex):
     hex_cleaned = hex.lstrip('#')
@@ -89,23 +126,22 @@ def plot_GM_Estimator(estimator, options=None):
     # sourcery skip: use-fstring-for-formatting
     if options is None:
         options = {}
-    if True:
-        saveloc = options['saveloc']
-        saveplace = saveloc + '/plots/GMEstimates/'
+    saveloc = options['saveloc']
+    saveplace = saveloc + '/plots/GMEstimates/'
 
-        plot_fmt = options['format']  # 'png'
-        plot_nm = options['plot_name']  # ''
-        plot_title = options['plot_title']  # None
-        plot_ylabel = options['plot_ylabel'] # None
-        fill_cor = options['fill_cor']  # 0
+    plot_fmt = options['format']  # 'png'
+    plot_nm = options['plot_name']  # ''
+    plot_title = options['plot_title']  # None
+    plot_ylabel = options['plot_ylabel'] # None
+    fill_cor = options['fill_cor']  # 0
 
-        sig_factor = options['sig_factor']
+    sig_factor = options['sig_factor']
 
-        if plot_title is None:
-            plot_title = 'Optimal estimate with Gaussian Mixtures\n for '
+    if plot_title is None:
+        plot_title = 'Optimal estimate with Gaussian Mixtures\n for '
 
-        if plot_ylabel is None:
-            plot_ylabel = 'Probability Density'
+    if plot_ylabel is None:
+        plot_ylabel = 'Probability Density'
 
 
     n_components = estimator.n_components
@@ -190,1015 +226,259 @@ def plot_GM_Estimator(estimator, options=None):
     pl.close('all')
 
 
-
 def plot_trace(sampler=None, eng_name='', my_model=None, options={}):
-    if True:
-        trace_modes = options['modes']
-        saveplace = options['saveloc'] + '/plots/traces/'
-        fmt = options['format']
+    """Compatibility entry point for the archived trace implementation."""
+    from .legacy_canvas import plot_trace as legacy_plot_trace
+    return legacy_plot_trace(sampler, eng_name, my_model, options)
+
+
+def plot_trace2(sampler=None, eng_name='', my_model=None, options={}):
+    trace_modes = options['modes']
+    saveplace = options['saveloc'] + '/plots/arviz/'
+    fmt = options['format']
+    burnin = options['burnin']
+    thin = options['thin']
+
 
     if trace_modes is None:
         trace_modes = [0]
     # 0:trace, 1:norm_post, 2:dens_interv, 3:corner
-    
+
     trace_mode_dic = {0:'Trace Plot',
-                      1:'Normalised Posterior',
-                      2:'Density Interval',
-                      3:'Corner Plot'}
-    
-    
-    vn = np.array(flatten(my_model.get_attr_param('name')))[my_model.C_]
+                    1:'Normalised Posterior',
+                    2:'Density Interval',
+                    3:'Corner Plot'}
+
+
+    vn = []
+    for v in my_model.get_attr_param('name'):
+        vn.extend(v)
+    vn = np.array(vn)[my_model.C_]
 
     dothis = []
     for i in range(4):
         dothis.append(i in trace_modes)
 
-    try:
-        if eng_name == 'reddemcee':
-            import arviz as az
-            az.rcParams['plot.max_subplots'] = 60
+    pbar = tqdm(total=len([1 for b in my_model]))
 
-            arviz_data = az.from_emcee(sampler=sampler,
-                                        var_names=vn)
-            
-            for trace_mode in trace_modes:
+    if eng_name == 'reddemcee':
+        import arviz as az
+        arviz_data = az.from_emcee(sampler=sampler,
+                                    var_names=vn).sel(draw=slice(burnin, None, thin))
+        #arviz_data.sel(draw=slice(100, None))
 
-                # trace
-                if trace_mode == 0:
-                    circ_mask = np.array(flatten(my_model.get_attr_param('is_circular')))[my_model.C_]
-                    circ_var_names = vn[circ_mask]
-                    for b in my_model:
-                        if b.ndim_ == 0:
-                            break
-                        vn_b = np.array(b.get_attr('name'))[b.C_]
-                        az.plot_trace(arviz_data,
-                                    figsize=(14, len(vn_b)*2.5),
-                                    var_names=vn_b,
-                                    circ_var_names=circ_var_names,
-                                    plot_kwargs={'color':rc.fg},
-                                    trace_kwargs={'color':rc.fg})
-
-                        pl.subplots_adjust(hspace=0.60)
-                        savefigname = saveplace + f'{trace_mode_dic[trace_mode]} {b.name_}.{fmt}'
-                        pl.savefig(savefigname)
-                        pl.close()
-
-                elif trace_mode == 1:
-                    for b in my_model:
-                        for p in b[b.C_]:
-                            fig, ax = pl.subplots(1, 1)
-                            fig.suptitle(p.name)
-
-                            az.plot_dist(arviz_data.posterior[p.name].values,
-                                        color=rc.fg,
-                                        rug=True,
-                                        #figsize=(8, 6),
-                                        )
-                            #pl.ylabel('Probability Density')
-                            pl.xlabel('Value')
-
-                            savefigname = saveplace + f'{trace_mode_dic[trace_mode]} {p.name}.{fmt}'
-                            pl.savefig(savefigname)
-                elif trace_mode == 2:
-                    for b in my_model:
-                        if b.ndim_ == 0:
-                            break
-                        axes = az.plot_density(
-                            [arviz_data],
-                            var_names=np.array(b.get_attr('name'))[b.C_],
-                            shade=0.2,
-                            colors=Color_Cycler[b.bnumber_-1],
-                            #hdi_markers='v'
-                            )
-
-                        fig = axes.flatten()[0].get_figure()
-                        fig.suptitle("94% High Density Intervals")
-
-                        savefigname = saveplace + f'{trace_mode_dic[trace_mode]} {b.name_}.{fmt}'
-                        pl.savefig(savefigname)
-                elif trace_mode == 3:
-                    ax = az.plot_pair(arviz_data,
-                            kind=["scatter", "kde"],
-                            marginals=True,
-                            marginal_kwargs={'color':rc.fg},
-                            point_estimate="median",
-                            scatter_kwargs={'color':rc.fg},
-                            point_estimate_kwargs={'color':'red'},
-                            point_estimate_marker_kwargs={'color':'red',
-                                                        's':200,
-                                                        'alpha':0.75},
-                            )
-
-                    savefigname = saveplace + f'{trace_mode_dic[trace_mode]}.{fmt}'
-                    pl.savefig(savefigname)
-
-                
-        elif eng_name == 'dynesty':
-            from dynesty import plotting as dyplot
-            res2 = sampler
-            for trace_mode in trace_modes:
-                if trace_mode == 0:
-                    # trace
-                    for b in my_model:
-                        vnb = np.array(b.get_attr('name'))[b.C_]
-                        fig, axes = dyplot.traceplot(res2,
-                                                    post_color=rc.fg,
-                                                    trace_color=rc.fg,
-                                                    labels=vnb,
-                                                    dims=b.slice_true)
-                        savefigname = saveplace + f'{trace_mode_dic[trace_mode]} {b.name_}.{fmt}'
-                        pl.savefig(savefigname)
-                '''
-                elif trace_mode == 1:
-                    arviz_data = az.from_emcee(sampler=sampler,
-                                                var_names=vn)
-
-                    for b in my_model:
-                        for p in b[b.C_]:
-                            fig, ax = pl.subplots(1, 1)
-                            fig.suptitle(p.name)
-
-                            az.plot_dist(arviz_data.posterior[p.name].values)
-
-                            savefigname = saveplace + f'{trace_mode_dic[trace_mode]} {p.name}.{fmt}'
-                            pl.savefig(savefigname)
-                    
-                elif trace_mode == 2:
-                    arviz_data = az.from_emcee(sampler=sampler,
-                                                var_names=vn)
-
-                    for b in my_model:
-                        axes = az.plot_density(
-                            [arviz_data],
-                            var_names=np.array(b.get_attr('name'))[b.C_],
-                            shade=0.2,
-                            #hdi_markers='v'
-                            )
-
-                        fig = axes.flatten()[0].get_figure()
-                        fig.suptitle("94% High Density Intervals")
-
-                        savefigname = saveplace + f'{trace_mode_dic[trace_mode]} {b.name_}.{fmt}'
-                        pl.savefig(savefigname)
-                elif trace_mode == 3:
-                    arviz_data = az.from_emcee(sampler=sampler,
-                                                var_names=vn)
-
-                    ax = az.plot_pair(arviz_data,
-                            kind=["scatter", "kde"],
-                            marginals=True,
-                            marginal_kwargs={'color':rc.fg},
-                            point_estimate="median",
-                            scatter_kwargs={'color':rc.fg},
-                            point_estimate_kwargs={'color':'red'},
-                            point_estimate_marker_kwargs={'color':'red',
-                                                        's':90},
-                            )
-                    savefigname = saveplace + f'{trace_mode_dic[trace_mode]}.{fmt}'
-                    pl.savefig(savefigname)
-                '''
-        else:
-            print(f'Method is not yet implemented for {eng_name}')
-            return None
-
-        pl.close('all')
-
-    except Exception():
-        print(f'Trace plot for {trace_mode_dic[trace_mode]} failed!')
-
-
-def plot_trace2(sampler=None, eng_name='', my_model=None, options={}):
-    if True:
-        trace_modes = options['modes']
-        saveplace = options['saveloc'] + '/plots/arviz/'
-        fmt = options['format']
-        burnin = options['burnin']
-        thin = options['thin']
-
-
-        if trace_modes is None:
-            trace_modes = [0]
-        # 0:trace, 1:norm_post, 2:dens_interv, 3:corner
-        
-        trace_mode_dic = {0:'Trace Plot',
-                        1:'Normalised Posterior',
-                        2:'Density Interval',
-                        3:'Corner Plot'}
-        
-
-
-        vn = []
-        for v in my_model.get_attr_param('name'):
-            vn.extend(v)
-        vn = np.array(vn)[my_model.C_]
-
-        dothis = []
-        for i in range(4):
-            dothis.append(i in trace_modes)
-
-        pbar = tqdm(total=len([1 for b in my_model]))
-
-    if True:
-        if eng_name == 'reddemcee':
-            import arviz as az
-            arviz_data = az.from_emcee(sampler=sampler,
-                                        var_names=vn).sel(draw=slice(burnin, None, thin))
-            #arviz_data.sel(draw=slice(100, None))
-
-            for b in my_model:
-                if b.ndim_ == 0:
-                    pbar.update(1)
-                    break
-                
-                vn_b = np.array(b.get_attr('name'))[b.C_]
-                circ_var_names = vn_b[np.array(b.get_attr('is_circular'))[b.C_]]
-
-                color_b = [Color_Cycler[b.bnumber_-1]]
-
-                # TRACES
-                if dothis[0]:
-                    savefigname = saveplace + 'traces/' + f'{trace_mode_dic[0]} {b.name_}.{fmt}'
-
-                    az.plot_trace(arviz_data,
-                                  #compact=True,
-                                  figsize=(14, len(vn_b)*2.5),
-                                  var_names=vn_b,
-                                  circ_var_names=circ_var_names,
-                                  combined=False,
-                                  compact=True,
-                                  chain_prop={'color':[Color_Cycler[b.bnumber_-1] for _ in range(sampler.shape[0])],
-                                              'alpha':[0.25 for _ in range(sampler.shape[0])],
-                                              'lw':[2 for _ in range(sampler.shape[0])],
-                                              },
-                                  #plot_kwargs={'color':rc.fg},
-                                  #trace_kwargs={'color':rc.fg},
-
-                                  )
-
-                    #pl.subplots_adjust(hspace=0.60)
-                    pl.tight_layout()
-                    pl.savefig(savefigname)
-                    pl.close()
-
-                # DENSITY INTERVALS
-                if dothis[2]:
-                    savefigname = saveplace + 'density_intervals/' + f'{trace_mode_dic[2]} {b.name_}.{fmt}'
-                    axes = az.plot_density(
-                            [arviz_data],
-                            var_names=vn_b,
-                            shade=0.2,
-                            colors=Color_Cycler[b.bnumber_-1],
-                            #hdi_markers='v'
-                            )
-                    fig = axes.flatten()[0].get_figure()
-                    fig.suptitle("94% High Density Intervals")
-                    pl.savefig(savefigname)
-                    pl.close()
-
-                # CORNERPLOT
-                if dothis[3] and b.ndim_ > 2:
-                    #pbar = tqdm(total=1)
-                    #cmap_ = 
-                    savefigname = saveplace + 'cornerplots/' + f'{trace_mode_dic[3]} {b.name_}.{fmt}'
-
-                    az.plot_pair(arviz_data,
-                                var_names=vn_b,
-                                triangle='lower',
-                                marginal={'color':'k'},
-                                marginal_kind='kde',
-                                visuals={'scatter':False,
-                                        'contour':True,
-                                        'contourf':{'cmap':mk_cmap(color_b, ncolors=100)},
-                                        'dist':{'color':color_b[0], 'lw':2},
-                                        },
-                                figure_kwargs={'figsize':(3*len(vn_b), 3*len(vn_b)),},
-                                )
-
-
-                    '''
-                    az.plot_pair(arviz_data,
-                                 var_names=vn_b,
-                                 figsize=(3*len(vn_b), 3*len(vn_b)),
-                                kind='kde',
-                                
-                                marginals=True,  # plot diagonals/histo
-                                marginal_kwargs={'plot_kwargs':{'color':rc.fg,
-                                                                'lw':2},
-                                                 'fill_kwargs':{'color':Color_Cycler[b.number_-2],
-                                                                'alpha':0.85,
-                                                                },
-                                                 },
-
-                                kde_kwargs={'contourf_kwargs':{
-                                                            'cmap':mk_cmap([Color_Cycler[b.bnumber_-1]], ncolors=100),
-                                                            },
-                                            'contour_kwargs':{
-                                                            'colors':rc.fg,
-                                                            'alpha':0.65,
-                                                            },
-                                            #'fill_last':True,
-                                            #'hdi_probs':[0.5-0.341,
-                                            #             0.5,
-                                            #             0.5+0.341],
-
-                                            },
-                                point_estimate='mode',
-                                point_estimate_kwargs={'lw':1.5,
-                                                        'c':'r',
-                                                        'alpha':0.75},
-                                point_estimate_marker_kwargs={'marker':''},
-
-
-                                )
-                    '''
-                    pl.tight_layout()
-                    pl.subplots_adjust(hspace=0)
-                    pl.subplots_adjust(wspace=0)
-                    pl.savefig(savefigname)
-                    pl.close()
-                    #pbar.update(1)
-                    #pbar.close()
-
-                # NORMALISED POSTERIORS
-                if dothis[1]:
-                    for p in b[b.C_]:
-                        fig, ax = pl.subplots(1, 1)
-                        savefigname = saveplace + 'normed_posteriors/'+ f'{trace_mode_dic[1]} {p.name}.{fmt}'
-                        fig.suptitle(p.name)
-
-                        az.plot_dist(arviz_data.posterior[p.name].values,
-                                    color=rc.fg,
-                                    rug=True,
-                                    )
-                        #pl.ylabel('Probability Density')                            
-                        pl.xlabel('Value')
-                        pl.savefig(savefigname)
-                        pl.close()
-
+        for b in my_model:
+            if b.ndim_ == 0:
                 pbar.update(1)
-                gc.collect()
-                pl.close('all')
+                break
 
-        elif eng_name == 'dynesty':
-            from dynesty import plotting as dyplot
-            res2 = sampler
-            os.rename(f'{saveplace}density_intervals', f'{saveplace}runplot')
-            os.rename(f'{saveplace}normed_posteriors', f'{saveplace}boundplot')
+            vn_b = np.array(b.get_attr('name'))[b.C_]
+            circ_var_names = vn_b[np.array(b.get_attr('is_circular'))[b.C_]]
 
-            if dothis[1]:
-                fig, axes = dyplot.runplot(res2,
-                                            color=rc.fg)  # summary (run) plot
-                savefigname = f'{saveplace}runplot/runplot.{fmt}'
+            color_b = [Color_Cycler[b.bnumber_-1]]
+
+            # TRACES
+            if dothis[0]:
+                savefigname = saveplace + 'traces/' + f'{trace_mode_dic[0]} {b.name_}.{fmt}'
+
+                az.plot_trace(arviz_data,
+                              #compact=True,
+                              figsize=(14, len(vn_b)*2.5),
+                              var_names=vn_b,
+                              circ_var_names=circ_var_names,
+                              combined=False,
+                              compact=True,
+                              chain_prop={'color':[Color_Cycler[b.bnumber_-1] for _ in range(sampler.shape[0])],
+                                          'alpha':[0.25 for _ in range(sampler.shape[0])],
+                                          'lw':[2 for _ in range(sampler.shape[0])],
+                                          },
+                              #plot_kwargs={'color':rc.fg},
+                              #trace_kwargs={'color':rc.fg},
+
+                              )
+
+                #pl.subplots_adjust(hspace=0.60)
+                pl.tight_layout()
                 pl.savefig(savefigname)
                 pl.close()
 
-            for b in my_model:
-                if b.ndim_ == 0:
-                    pbar.update(1)
-                    break
+            # DENSITY INTERVALS
+            if dothis[2]:
+                savefigname = saveplace + 'density_intervals/' + f'{trace_mode_dic[2]} {b.name_}.{fmt}'
+                axes = az.plot_density(
+                        [arviz_data],
+                        var_names=vn_b,
+                        shade=0.2,
+                        colors=Color_Cycler[b.bnumber_-1],
+                        #hdi_markers='v'
+                        )
+                fig = axes.flatten()[0].get_figure()
+                fig.suptitle("94% High Density Intervals")
+                pl.savefig(savefigname)
+                pl.close()
 
-                vnb = np.array(b.get_attr('name'))[b.C_]
-                vnb_mini = np.array(b.get_attr('mininame'))[b.C_]
-                vnb_mini = [f'${mn}$' for mn in vnb_mini]
-                if dothis[0]:
-                    try:
-                        fig, axes = dyplot.traceplot(res2,
-                                                    labels=vnb_mini,
-                                                    dims=b.slice_true,
-                                                    post_color=Color_Cycler[b.bnumber_-1],
-                                                    show_titles=True
-                                                    )
-                        savefigname = f'{saveplace}traces/{trace_mode_dic[0]} {b.name_}.{fmt}'
-                        pl.savefig(savefigname)
-                    except:
-                        print(f'Dynesty dyplot failed for block {b.name_}!')
-                
+            # CORNERPLOT
+            if dothis[3] and b.ndim_ > 2:
+                #pbar = tqdm(total=1)
+                #cmap_ =
+                savefigname = saveplace + 'cornerplots/' + f'{trace_mode_dic[3]} {b.name_}.{fmt}'
 
-                if dothis[2]:
-                    # TODO: add bounding plots
-                    print('Bounding plots not implemented for dynesty yet')
+                az.plot_pair(arviz_data,
+                            var_names=vn_b,
+                            triangle='lower',
+                            marginal={'color':'k'},
+                            marginal_kind='kde',
+                            visuals={'scatter':False,
+                                    'contour':True,
+                                    'contourf':{'cmap':mk_cmap(color_b, ncolors=100)},
+                                    'dist':{'color':color_b[0], 'lw':2},
+                                    },
+                            figure_kwargs={'figsize':(3*len(vn_b), 3*len(vn_b)),},
+                            )
 
-                if dothis[3] and b.ndim_ > 2:
-                    fig, axes = dyplot.cornerplot(res2,
-                                            color=Color_Cycler[b.bnumber_-1],
-                                            dims=b.slice_true,
-                                            labels=vnb_mini,
-                                            show_titles=True,
-                                            max_n_ticks=3,
-                                            quantiles=[0.025, 0.5, 0.975])
-                
-                    savefigname = f'{saveplace}cornerplots/corner {b.name_}.{fmt}'
-                    pl.savefig(savefigname)
-                    pl.close()
-                
-                pbar.update(1)
-                gc.collect()
-                pl.close('all')
-
-        else:
-            print(f'Method is not yet implemented for {eng_name}')
-            return None
-
-        pbar.close()
-        pl.close('all')
-    #except Exception():
-    else:
-        print(f'Trace plot for {trace_mode_dic[0]} failed!')
-
-
-def plot_corner_dfm(sampler=None, eng_name='', my_model=None, options={}):
-    #az.rcParams['plot.max_subplots'] = 60
-    import corner
-    if True:
-        saveplace = options['saveloc'] + '/plots/arviz/'
-        fmt = options['format']
-        burnin = options['burnin']
-        thin = options['thin']
-
-    pbar = tqdm(total=len([1 for _ in my_model]))
-
-    if True:
-        if eng_name == 'reddemcee':
-            data_to_plot = sampler.get_chain(flat=True,
-                                             discard=burnin,
-                                             thin=thin)
-            for b in my_model:
-                if b.ndim_ == 0:
-                    pbar.update(1)
-                    break
-                vn_b = np.array(b.get_attr('mininame'))[b.C_]
-                savefigname = saveplace + f'corner {b.name_}.{fmt}'
-                color_b = Color_Cycler[b.bnumber_]
-                fig = corner.corner(data_to_plot[:, b.slice],
-                                    color=color_b,
-                                    labels=vn_b,
-                                    #truths=b.get_attr('value'),
-                                    label_kwargs={'fontsize':20},
-                                    )  # might be sim.ajuste
-                for ax in fig.axes:
-                    for spine in ax.spines.values():
-                        spine.set_linewidth(2)
-                    ax.tick_params(labelsize=20)
 
                 pl.tight_layout()
                 pl.subplots_adjust(hspace=0)
                 pl.subplots_adjust(wspace=0)
                 pl.savefig(savefigname)
                 pl.close()
-                
+                #pbar.update(1)
+                #pbar.close()
+
+            # NORMALISED POSTERIORS
+            if dothis[1]:
+                for p in b[b.C_]:
+                    fig, ax = pl.subplots(1, 1)
+                    savefigname = saveplace + 'normed_posteriors/'+ f'{trace_mode_dic[1]} {p.name}.{fmt}'
+                    fig.suptitle(p.name)
+
+                    az.plot_dist(arviz_data.posterior[p.name].values,
+                                color=rc.fg,
+                                rug=True,
+                                )
+                    #pl.ylabel('Probability Density')
+                    pl.xlabel('Value')
+                    pl.savefig(savefigname)
+                    pl.close()
+
+            pbar.update(1)
+            gc.collect()
+            pl.close('all')
+
+    elif eng_name == 'dynesty':
+        from dynesty import plotting as dyplot
+        res2 = sampler
+        os.rename(f'{saveplace}density_intervals', f'{saveplace}runplot')
+        os.rename(f'{saveplace}normed_posteriors', f'{saveplace}boundplot')
+
+        if dothis[1]:
+            fig, axes = dyplot.runplot(res2,
+                                        color=rc.fg)  # summary (run) plot
+            savefigname = f'{saveplace}runplot/runplot.{fmt}'
+            pl.savefig(savefigname)
+            pl.close()
+
+        for b in my_model:
+            if b.ndim_ == 0:
                 pbar.update(1)
-                pl.close('all')
-                gc.collect()
-        else:
-            print(f'Plot Corner DFM not yet built for {eng_name}')
-    pass
+                break
+
+            vnb = np.array(b.get_attr('name'))[b.C_]
+            vnb_mini = np.array(b.get_attr('mininame'))[b.C_]
+            vnb_mini = [f'${mn}$' for mn in vnb_mini]
+            if dothis[0]:
+                try:
+                    fig, axes = dyplot.traceplot(res2,
+                                                labels=vnb_mini,
+                                                dims=b.slice_true,
+                                                post_color=Color_Cycler[b.bnumber_-1],
+                                                show_titles=True
+                                                )
+                except (ValueError, RuntimeError) as error:
+                    logging.getLogger(__name__).warning(
+                        'Dynesty trace plot failed for block %s: %s', b.name_, error)
+                else:
+                    savefigname = f'{saveplace}traces/{trace_mode_dic[0]} {b.name_}.{fmt}'
+                    pl.savefig(savefigname)
 
 
-#plot_trace2(sim.sampler.backend[0], sim.engine__.__name__, sim.model, sim.plot_all_list[-1])
+            if dothis[2]:
+                # TODO: add bounding plots
+                print('Bounding plots not implemented for dynesty yet')
 
-#import arviz as az
-#from tqdm import tqdm
-#from reddcolors import Palette
-#import matplotlib.colors as plc
+            if dothis[3] and b.ndim_ > 2:
+                fig, axes = dyplot.cornerplot(res2,
+                                        color=Color_Cycler[b.bnumber_-1],
+                                        dims=b.slice_true,
+                                        labels=vnb_mini,
+                                        show_titles=True,
+                                        max_n_ticks=3,
+                                        quantiles=[0.025, 0.5, 0.975])
 
-#rc = Palette()
+                savefigname = f'{saveplace}cornerplots/corner {b.name_}.{fmt}'
+                pl.savefig(savefigname)
+                pl.close()
 
-#plot_KeplerianModel(options=sim.plot_keplerian_model, **keplerian_kwargs)
+            pbar.update(1)
+            gc.collect()
+            pl.close('all')
+
+    else:
+        print(f'Method is not yet implemented for {eng_name}')
+        return None
+
+    pbar.close()
+    pl.close('all')
+
+
+def plot_corner_dfm(sampler=None, eng_name='', my_model=None, options={}):
+    #az.rcParams['plot.max_subplots'] = 60
+    import corner
+    saveplace = options['saveloc'] + '/plots/arviz/'
+    fmt = options['format']
+    burnin = options['burnin']
+    thin = options['thin']
+
+    pbar = tqdm(total=len([1 for _ in my_model]))
+
+    if eng_name == 'reddemcee':
+        data_to_plot = sampler.get_chain(flat=True,
+                                         discard=burnin,
+                                         thin=thin)
+        for b in my_model:
+            if b.ndim_ == 0:
+                pbar.update(1)
+                break
+            vn_b = np.array(b.get_attr('mininame'))[b.C_]
+            savefigname = saveplace + f'corner {b.name_}.{fmt}'
+            color_b = Color_Cycler[b.bnumber_]
+            fig = corner.corner(data_to_plot[:, b.slice],
+                                color=color_b,
+                                labels=vn_b,
+                                #truths=b.get_attr('value'),
+                                label_kwargs={'fontsize':20},
+                                )  # might be sim.ajuste
+            for ax in fig.axes:
+                set_spine_width((ax,), 2)
+                ax.tick_params(labelsize=20)
+
+            pl.tight_layout()
+            pl.subplots_adjust(hspace=0)
+            pl.subplots_adjust(wspace=0)
+            pl.savefig(savefigname)
+            pl.close()
+
+            pbar.update(1)
+            pl.close('all')
+            gc.collect()
+    else:
+        print(f'Plot Corner DFM not yet built for {eng_name}')
+
 
 def plot_KeplerianModel_old(my_data=None, my_model=None, res=[], common_t=0, options=None):
-    if options is None:
-        options = {}
-    if True:
-        saveloc = options['saveloc']
-        saveplace = saveloc + '/plots/models/'
-        unsaveplace = saveloc + '/plots/models/uncertainpy/'
-
-        plot_fmt = options['format']
-        switch_histogram = options['hist']
-        switch_uncertain = options['uncertain']
-        switch_errors = options['errors']
-        switch_periodogram = options['periodogram']
-        switch_celerite = options['celerite']
-        logger_level = options['logger_level']
-        gC = options['gC']
-        use_c = options['use_c']
-
-        # FULL_MODEL
-        fm_figsize = (10, 8)
-
-        if True:
-            fm_axhline_kwargs = {'color':'gray', 'linewidth':3}
-            fm_errorbar_kwargs = {'marker':'o', 'ls':'', 'alpha':0.8,
-                                'lw':2,
-                                'markersize':10,
-                                'markeredgewidth':1,
-                                'markeredgecolor':'k',
-                                }
-
-            # LINE
-            fm_model_line = {'ls':'--', 'lw':3}  # ?
-            # HIST
-            fm_hist = {'lw':2}  # 1
-            fm_hist_tick_fs = 0
-            # LEGEND
-            fm_legend_fs = 14 # 10
-
-            # FM_FRAME
-            fm_frame_lw = 3
-            # FM TICKS
-            fm_tick_xsize = 20
-            fm_tick_ysize = 20
-            # LABELS
-            fm_label_fs = 22
-            # title
-            fm_title_fs = 24
-
-            plot_fmt = 'pdf'
-            # PHASE
-
-
-        common_t = int(common_t)  # my_data['BJD'].min()
-        posterior_method = 'GM'
-
-        temp_file_names = []
-        temp_mod_names = []
-        temp_dat_names = []
-
-        if switch_uncertain:
-            import uncertainpy as un
-            import chaospy as cp
-            if logger_level is not None:
-                logging.getLogger("chaospy").setLevel(logger_level)
-                logging.getLogger("numpoly").setLevel(logger_level)
-
-
-    def create_mod1(data_arg, blocks_arg, tail_x, mod_number=0):
-        x = ReddModel(blocks_arg, data_RV=data_arg)
-        x.switch_plot = True
-
-        x.A_ = []
-        x.nins__ = my_model.nins__
-        #x.refresh__()  # needed to get nins
-
-        temp_script = f'temp_mod_0{mod_number}.py'
-        temp_file_names.append(temp_script)
-        temp_mod_names.append(f'{saveloc}/temp/temp_model_{x.model_script_no}{tail_x}.py')
-        temp_dat_names.append(f'{saveloc}/temp/temp_data{tail_x}.csv')
-
-        with open(temp_script, 'w') as f:
-            f.write(open(get_support('init_reddemcee.scr')).read())
-            # DEPENDENCIES
-            if use_c:
-                f.write(f'''
-from fast_kepler import calc_rv0
-''')
-            else:
-                f.write('''
-import kepler
-''')
-            if switch_celerite:
-                f.write('''
-import celerite2
-import celerite2.terms as cterms
-''')
-            # CONSTANTS
-            f.write(f'''
-nan = np.nan
-A_ = []
-mod_fixed_ = []
-gaussian_mixture_objects = dict()
-
-cornums = {my_model.cornums}
-''')
-
-            f.write(open(x.write_model(loc=saveloc, tail=tail_x)).read())
-
-
-    def create_mod(data_arg, blocks_arg, tail_x, mod_number=0):
-        x = ReddModel(blocks_arg, data_RV=data_arg)
-        x.switch_plot = True
-
-        x.refresh__()  # needed to get nins
-
-        temp_script = f'temp_mod_0{mod_number}.py'
-        temp_file_names.append(temp_script)
-        temp_mod_names.append(f'{saveloc}/temp/temp_model_{x.model_script_no}{tail_x}.py')
-        temp_dat_names.append(f'{saveloc}/temp/temp_data{tail_x}.csv')
-
-        with open(temp_script, 'w') as f:
-            f.write(open(get_support('init_reddemcee.scr')).read())
-            # DEPENDENCIES
-            if use_c:
-                f.write(f'''
-from fast_kepler import calc_rv0
-''')
-            else:
-                f.write('''
-import kepler
-''')
-            if switch_celerite:
-                f.write('''
-import celerite2
-import celerite2.terms as cterms
-''')
-            # CONSTANTS
-            f.write(f'''
-nan = np.nan
-A_ = []
-mod_fixed_ = []
-gaussian_mixture_objects = dict()
-
-cornums = {my_model.cornums}
-''')
-
-            f.write(open(x.write_model(loc=saveloc, tail=tail_x)).read())
-
-
-
-    def dual_plot(data, DB, pbar, savename=''):
-        data1 = deepcopy(data)
-        if DB:
-            create_mod(data1, DB, '_DB', 1)
-            import temp_mod_01
-            DM_aux = reload(temp_mod_01).my_model
-            rv_aux, er_aux = DM_aux(ajuste)
-
-        else:
-            rv_aux, er_aux = np.zeros(len(data1['residuals'])), np.zeros(len(data1['residuals']))
-
-        data1['RV'] = data1['residuals'] + rv_aux
-
-        # make figure
-        if True:
-            fig = pl.figure(figsize=fm_figsize)
-            gs = gridspec.GridSpec(3, 4)
-            if switch_histogram:
-                ax = fig.add_subplot(gs[:2, :-1])
-                axr = fig.add_subplot(gs[2, :-1], sharex=ax)
-                axh = fig.add_subplot(gs[:2, 3], sharey=ax)
-                axrh = fig.add_subplot(gs[2, 3], sharey=axr)
-
-            else:
-                ax = fig.add_subplot(gs[:2, :])
-                axr = fig.add_subplot(gs[2, :], sharex=ax)
-
-            pl.subplots_adjust(hspace=0)
-            ax.axhline(0, **fm_axhline_kwargs)
-            axr.axhline(0, **fm_axhline_kwargs)
-
-            pl.subplots_adjust(wspace=0.15)
-
-        # plot data
-        if True:
-            for n_ins in range(OGM.nins__):
-                mask = data1['Flag'] == (n_ins + 1)
-                if switch_errors:
-                    ax.errorbar(data1[mask]['BJD'],
-                                data1[mask]['RV'],
-                                data1[mask]['eRV'],
-                                c=Color_Cycler[n_ins],
-                                label=OGM.instrument_names_RV[n_ins],
-                                **fm_errorbar_kwargs)
-
-                    axr.errorbar(data1[mask]['BJD'],
-                                 data1[mask]['residuals'],
-                                 data1[mask]['eRV'],
-                                c=Color_Cycler[n_ins],
-                                **fm_errorbar_kwargs)
-                else:
-                    #print(f'{data1[mask]['RV']=}')
-                    ax.plot(data1[mask]['BJD'],
-                            data1[mask]['RV'],
-                            f'{Color_Cycler[n_ins]}o',
-                            label=OGM.instrument_names_RV[n_ins])
-
-                    axr.plot(data1[mask]['BJD'],
-                             data1[mask]['residuals'],
-                             Color_Cycler[n_ins]+'o')
-
-        if switch_periodogram:
-            plot_periodogram(data1, options)
-
-        # make continuum
-        if True:
-            x_c = np.linspace(data1['BJD'].min(),
-                              data1['BJD'].max(),
-                              5000)
-
-            DC = pd.DataFrame({'BJD':x_c,
-                               'RV':np.zeros_like(x_c),
-                               'eRV':np.ones_like(x_c)})
-
-            if len(DB):
-                DBc = deepcopy(DB)
-                create_mod(DC, DBc, '_DBc', 2)
-                import temp_mod_02
-                DMc_aux = reload(temp_mod_02).my_model
-                rv_aux = DMc_aux(ajuste)[0]
-                DC['RV'] = rv_aux
-
-        # plot line
-        if True:
-            ax.plot(DC['BJD'],
-                    DC['RV'],
-                    color=rc.fg,
-                    ls=fm_model_line['ls'],
-                    lw=fm_model_line['lw'],)
-
-        if True and switch_histogram:
-            nbins = 5
-            while nbins < len(D):
-                counts, bins = np.histogram(data1['RV'],
-                                            bins=nbins)
-
-                if (counts==0).any():
-                    break
-                else:
-                    nbins += 1
-
-            nbins = 5
-            while nbins < len(D):
-                counts, bins = np.histogram(data1['residuals'],
-                                            bins=nbins)
-                if (counts==0).any():
-                    break
-                else:
-                    nbins += 1
-
-            # PLOT HISTOGRAMS
-            axh.hist(data1['RV'],
-                     bins=nbins-1, orientation='horizontal', ec=rc.fg, lw=fm_hist['lw'])
-            axrh.hist(data1['residuals'],
-                      bins=nbins-1, orientation='horizontal', ec=rc.fg, lw=fm_hist['lw'])
-            # HIDE TICKS
-            axh.tick_params(axis="x", labelbottom=False, labelsize=fm_tick_xsize)
-            axh.tick_params(axis="y", labelleft=False)
-
-            axrh.tick_params(axis="y", labelleft=False)
-            axrh.tick_params(axis="x", labelsize=fm_tick_xsize)
-            axrh.set_xlabel('Counts', fontsize=fm_label_fs)
-
-        # Ticks and labels
-        if True:
-            ax.tick_params(axis="x", labelbottom=False)
-            axr.tick_params(axis="x", labelsize=fm_tick_xsize)
-
-            ax.tick_params(axis="y", labelsize=fm_tick_ysize)
-            axr.tick_params(axis="y", labelsize=fm_tick_ysize)
-
-            #ax.set_title('Keplerian Model', fontsize=fm_title_fs)
-            ax.set_ylabel(r'RVs ($\frac{m}{s}$)', fontsize=fm_label_fs)
-            ax.legend(fontsize=fm_legend_fs)#, framealpha=0)
-
-            if common_t:
-                axr.set_xlabel(f'BJD (days) + {common_t}', fontsize=fm_label_fs)
-            else:
-                axr.set_xlabel(f'BJD (days)', fontsize=fm_label_fs)
-
-            axr.set_ylabel(r'Residuals ($\frac{m}{s}$)', fontsize=fm_label_fs)
-
-
-        # SPINES
-        if True:
-            for spine in ax.spines.values():
-                spine.set_linewidth(fm_frame_lw)
-            for spine in axr.spines.values():
-                spine.set_linewidth(fm_frame_lw)
-
-            for spine in axh.spines.values():
-                spine.set_linewidth(fm_frame_lw)
-            for spine in axrh.spines.values():
-                spine.set_linewidth(fm_frame_lw)
-
-        fig.savefig(saveplace+'{}.{}'.format(f'{savename}', plot_fmt),
-                    bbox_inches='tight')
-
-
-        pbar.update(1)
-        pass
-
-
-    if True:
-        # find base for t
-        #common_t = find_common_integer_sequence(my_data['BJD'])
-
-        #if common_t:
-        #    my_data['BJD'] -= common_t
-
-        ## COL
-        D = deepcopy(my_data)
-        ajuste = res
-        OGM = my_model
-
-        # Block selection
-        DB_all = list(OGM)
-        DB_all_kep = [b for b in OGM if b.display_on_data_==True]  # Keplerians
-
-        # pbar
-        pbar_tot = 1 + len(DB_all_kep)
-        pbar = tqdm(total=pbar_tot)
-
-        ### MOVE DATA AROUND
-
-        # this model contains everything
-        if DB_all:
-            create_mod(D, DB_all, '_DB_all', 0)
-            import temp_mod_00
-            DB_all_mod = reload(temp_mod_00).my_model
-
-
-        # add additional error and residuals to base model
-        ndm, ndferr = DB_all_mod(ajuste)
-        #D['eRV_model'] = np.sqrt(ndferr - D['eRV'].values**2)
-        D['eRV'] = np.sqrt(ndferr)
-        D['residuals'] = D['RV'] - ndm
-
-
-        ##############
-        ##############
-        ##############
-        #  this model contains just the keplerians
-        if DB_all_kep:
-            create_mod(D, DB_all_kep, '_DB_all_kep', 1)
-            import temp_mod_01
-            DM_all_kep = reload(temp_mod_01).my_model
-            rv_all_kep, error_all_kep = DM_all_kep(ajuste)
-
-            # RVs without instrumentals!
-            
-
-    # FULL MODEL
-
-    if True:
-        # Plot top fig, residuals + kep_all
-        '''
-        # We set unmodels for uncertainties
-        if len(DB_all_kep):
-            for b in DB_all_kep:
-                if b.parameterisation == 0:
-                    #kepmod = Keplerian_Model
-                    unkepmod = unKeplerian_Model
-                    un_model_name = "unKeplerian_Model"
-                    chaos_names = ['Period', 'Amplitude', 'Phase', 'Eccentricity', 'Longitude_Periastron']
-                if b.parameterisation == 1:
-                    #kepmod = Keplerian_Model_1
-                    unkepmod = unKeplerian_Model_1
-                    un_model_name = "unKeplerian_Model_1"
-                    chaos_names = ['lPeriod', 'Amp_sin', 'Amp_cos', 'Ecc_sin', 'Ecc_cos']
-                if b.parameterisation == 2:
-                    #kepmod = Keplerian_Model_2
-                    unkepmod = unKeplerian_Model_2
-                    un_model_name = "unKeplerian_Model_2"
-                    chaos_names = ['Period', 'Amplitude', 'Time_Periastron', 'Eccentricity', 'Longitude_Periastron']
-                if b.parameterisation == 3:
-                    #kepmod = Keplerian_Model_3
-                    unkepmod = unKeplerian_Model_3
-                    un_model_name = "unKeplerian_Model_3"
-                    chaos_names = ['Period', 'Amplitude', 'Time_Periastron', 'Ecc_sin', 'Ecc_cos']
-
-        '''
-        pass
-
-
-    fm_model_line['lw'] = 2
-    dual_plot(D, DB_all_kep, pbar, savename='KeplerianModel')
-    fm_model_line['lw'] = 3
-
-    # PHASEFOLD
-    for mode in range(True+switch_uncertain):
-        # add a tail to the name if uncertainties
-        if mode == 0:
-            name_head = ''
-            name_tail = ''
-        if mode == 1:
-            name_head = 'uncertainpy/'
-            name_tail = '_uncertainties'
-            pbar_tot = len(DB_all_kep)
-            pbar = tqdm(total=pbar_tot)
-        chaos_thetas = []
-        nb_ = 0
-
-        for b in DB_all_kep:
-            per = b[0].value
-            if b.parameterisation==2 or b.parameterisation==6:
-                per = np.exp(b[0].value)
-            D_PF = deepcopy(D)
-            TB = [deepcopy(b)]                
-
-            D_PF = fold_dataframe(D_PF, per=per)
-
-            if True:
-                dual_plot(D_PF, TB, pbar, savename=f'{name_head}{b.name_+name_tail}')
-                # get uncertainties
-                '''
-                if mode==1:
-                    un_model = un.Model(run=unkepmod,
-                                        labels=['BJD (days)', r'RVs $\frac{m}{s}$'],
-                                        interpolate=True,
-                                        logger_level=u'error',
-                                        #postprocess=func
-                                        )
-
-                    chaostheta = {}
-                    for i in range(len(b)):
-                        if posterior_method == 'GM':
-                            if b[i].fixed is None:
-                                chaos_holder = cp.Normal(mu=b[i].posterior.mixture_mean,
-                                                        sigma=b[i].posterior.mixture_sigma)
-                                
-                                chaostheta[chaos_names[i]] = cp.Trunc(chaos_holder, lower=b[i].limits[0],
-                                                                                    upper=b[i].limits[1])
-                            else:
-                                chaostheta[chaos_names[i]] = b[i].value_mean
-
-                    #chaos_thetas.append(chaostheta)
-
-                    parameters = un.Parameters(chaostheta)
-
-                    UQ = un.UncertaintyQuantification(model=un_model,
-                                                      parameters=parameters,
-                                                      logger_level=u'critical',
-                                                      logger_filename=unsaveplace+'uncertainpy.log')
-
-                    with nullify_output(suppress_stdout=True, suppress_stderr=True):
-                        undata = UQ.quantify(seed=10,
-                                             method='pc',
-                                             plot=None,
-                                             #plot='all',
-                                             pc_method='collocation',
-                                             logger_level=u'critical',
-                                             figure_folder=unsaveplace+'figures',
-                                             data_folder=unsaveplace+'data',
-                                             single=False)
-
-                    keplerian_data = un.Data('{}data/{}.h5'.format(unsaveplace,
-                                                                   un_model_name))
-
-                    untime = undata[un_model_name].time
-                    unmean = undata[un_model_name].mean
-                    unvariance = undata[un_model_name].variance
-                    unpercentile_5 = undata[un_model_name].percentile_5
-                    unpercentile_95 = undata[un_model_name].percentile_95
-                    unsensitivity = undata[un_model_name].sobol_first
-                '''
-
-                '''
-                # plot uncertainties
-                if mode == 1:
-                    ax.fill_between(untime,
-                                    unpercentile_5,
-                                    unpercentile_95,
-                                    color=rc.fg,
-                                    alpha=0.5)
-
-
-                    if True:
-                        figs, axs = pl.subplots(figsize=(8, 6))
-                        for i in range(unsensitivity.shape[0]):
-                            axs.plot(untime, unsensitivity[i],
-                                       linewidth=1.5,
-                                       )
-                        axs.set_title('First-order Sobol indices')
-                        axs.set_xlabel(f'BJD (days)',
-                                       fontsize=fm_label_fs)
-                        axs.set_ylabel('First-order Sobol indices',
-                                       fontsize=fm_label_fs)
-                        axs.legend(parameters.get_from_uncertain(),
-                                            loc='upper right',
-                                            framealpha=0.5)
-
-                        figs.savefig(saveplace+f'{name_head}sobol_{b.name_+name_tail}.{plot_fmt}',
-                                   bbox_inches='tight')
-                        pl.close(figs)
-
-                '''
-
-            nb_ += 1
-
-        pbar.close()
-    temp_file_folder = saveloc+'/temp/models/'
-
-
-    with nullify_output():
-        for file in list(set(temp_file_names)):
-            try:
-                os.system('mv {0} {1}{0}'.format(file, temp_file_folder))
-            except Warning:
-                print('Couldnt auto-delete temp files')
-
-        for file in list(set(temp_mod_names)):
-            try:
-                os.system('mv {0} {1}{2}'.format(file, temp_file_folder, file.split('/')[-1]))
-            except Warning:
-                print('Couldnt auto-delete temp files')
-
-        for file in list(set(temp_dat_names)):
-            try:
-                os.system('mv {0} {1}{2}'.format(file, temp_file_folder, file.split('/')[-1]))
-            except Warning:
-                print('Couldnt auto-delete temp files')
-
-    return chaos_thetas
+    """Compatibility entry point for the archived RV plotting implementation."""
+    from .legacy_canvas import plot_KeplerianModel_old as legacy_plot_model
+    return legacy_plot_model(my_data, my_model, res, common_t, options)
 
 
 def plot_KeplerianModel(model_=None, options={}):
@@ -1216,7 +496,7 @@ def plot_KeplerianModel(model_=None, options={}):
         switch_periodogram = options['periodogram']
         switch_errors = options['errors']
 
-        
+
         axhline_kwargs = {'color':'gray', 'linewidth':2}
         errorbar_kwargs_light = {'marker':'o', 'ls':'', 'alpha':0.4,
                                         'lw':1.2,
@@ -1248,24 +528,24 @@ def plot_KeplerianModel(model_=None, options={}):
         fm_label_fs = 22
         # title
         fm_title_fs = 24
-        
+
     def mk_model(data, blocks):
         temp_model = ReddModel(blocks,
                                data_RV=data)
         temp_model.refresh__()
         return temp_model
-    
+
 
     def retrieve_model_func(model, tail=''):
         model.model_script_no = 0
-        temp_script_name = f'temp_{tail}.py'
-        temp_script_loc = f'{saveplace}/temp'
+        temp_script_name = f'temp_{Path(saveplace).name}_{tail}.py'
+        temp_script_loc = get_run_temp_directory(saveplace)
 
         dependencies = model.get_dependencies().tolist()
         constants = model.get_constants()
 
         with open(f'{temp_script_loc}/{temp_script_name}', 'w') as f:
-            f.write(open(get_support('init_reddemcee.scr')).read())
+            f.write(Path(get_support('init_reddemcee.scr')).read_text())
             for d in dependencies:
                 f.write(f'''
 {d}''')
@@ -1276,117 +556,68 @@ def plot_KeplerianModel(model_=None, options={}):
 ''')
 
             model_script_name = model.write_model(loc=saveplace, tail=tail)
-            f.write(open(model_script_name).read())
-        
-        sys.path.insert(0, f'{saveplace}/temp')
-        module = import_module(temp_script_name.split('.')[0])
-        module = reload(module)
-        temp_model_func = module.my_model
-        sys.path.pop(0)
-        return temp_model_func
+            f.write(Path(model_script_name).read_text())
+
+        return load_generated_module(temp_script_loc / temp_script_name).my_model
 
 
     def mk_dual_plot(data, data_c, savename='', isfold=False):
         # make figure
         data1 = data
-        if True:
-            fig = pl.figure(figsize=fm_figsize)
-            gs = gridspec.GridSpec(3, 4)
-            if switch_histogram:
-                ax = fig.add_subplot(gs[:2, :-1])
-                axr = fig.add_subplot(gs[2, :-1], sharex=ax)
-                axh = fig.add_subplot(gs[:2, 3], sharey=ax)
-                axrh = fig.add_subplot(gs[2, 3], sharey=axr)
+        fig = pl.figure(figsize=fm_figsize)
+        gs = gridspec.GridSpec(3, 4)
+        if switch_histogram:
+            ax = fig.add_subplot(gs[:2, :-1])
+            axr = fig.add_subplot(gs[2, :-1], sharex=ax)
+            axh = fig.add_subplot(gs[:2, 3], sharey=ax)
+            axrh = fig.add_subplot(gs[2, 3], sharey=axr)
 
-            else:
-                ax = fig.add_subplot(gs[:2, :])
-                axr = fig.add_subplot(gs[2, :], sharex=ax)
+        else:
+            ax = fig.add_subplot(gs[:2, :])
+            axr = fig.add_subplot(gs[2, :], sharex=ax)
 
-            pl.subplots_adjust(hspace=0)
-            ax.axhline(0, **axhline_kwargs)
-            axr.axhline(0, **axhline_kwargs)
+        pl.subplots_adjust(hspace=0)
+        ax.axhline(0, **axhline_kwargs)
+        axr.axhline(0, **axhline_kwargs)
 
-            pl.subplots_adjust(wspace=0.15)
+        pl.subplots_adjust(wspace=0.15)
 
         # plot data
-        if True:
-            for n_ins in range(len(labels_)):
-                mask = data1['Flag'] == (n_ins + 1)
-                if switch_errors:
-                    ax.errorbar(data1[mask]['BJD'],
-                                data1[mask]['RV'],
-                                data1[mask]['eRV'],
-                                c=Color_Cycler[n_ins],
-                                #label=labels_[n_ins],
-                                **errorbar_kwargs_light)
+        for n_ins in range(len(labels_)):
+            mask = data1['Flag'] == (n_ins + 1)
+            if switch_errors:
+                instrument_data = data1[mask]
+                _rv_errorbars((ax, axr), instrument_data, 'eRV',
+                              Color_Cycler[n_ins], errorbar_kwargs_light)
+                _rv_errorbars((ax, axr), instrument_data, 'eRV_og',
+                              Color_Cycler[n_ins], errorbar_kwargs_dark,
+                              label=labels_[n_ins])
+            else:
+                ax.plot(data1[mask]['BJD'],
+                        data1[mask]['RV'],
+                        f'{Color_Cycler[n_ins]}o',
+                        label=labels_[n_ins])
 
-                    axr.errorbar(data1[mask]['BJD'],
-                                    data1[mask]['residuals'],
-                                    data1[mask]['eRV'],
-                                c=Color_Cycler[n_ins],
-                                **errorbar_kwargs_light)
+                axr.plot(data1[mask]['BJD'],
+                            data1[mask]['residuals'],
+                            Color_Cycler[n_ins]+'o')
 
-                    if switch_errors:
-                        ax.errorbar(data1[mask]['BJD'],
-                                    data1[mask]['RV'],
-                                    data1[mask]['eRV_og'],
-                                    c=Color_Cycler[n_ins],
-                                    label=labels_[n_ins],
-                                    **errorbar_kwargs_dark)
-                        
-                        axr.errorbar(data1[mask]['BJD'],
-                                    data1[mask]['residuals'],
-                                    data1[mask]['eRV_og'],
-                                    c=Color_Cycler[n_ins],
-                                    **errorbar_kwargs_dark)
-                else:
-                    #print(f'{data1[mask]['RV']=}')
-                    ax.plot(data1[mask]['BJD'],
-                            data1[mask]['RV'],
-                            f'{Color_Cycler[n_ins]}o',
-                            label=labels_[n_ins])
-
-                    axr.plot(data1[mask]['BJD'],
-                                data1[mask]['residuals'],
-                                Color_Cycler[n_ins]+'o')   
-        
-        if switch_periodogram:
-            #print(f'{data1=}')
-            #plot_periodogram(data1, options, tail=savename)
-            pass
 
         # continuum
-        if True:
-            ax.plot(data_c['BJD'],
-                    data_c['RV'],
-                    **continuum_kwargs)
+        ax.plot(data_c['BJD'],
+                data_c['RV'],
+                **continuum_kwargs)
 
         # histograms
-        if True and switch_histogram:
-            nbins = 5
-            while nbins < len(data1):
-                counts, bins = np.histogram(data1['RV'],
-                                            bins=nbins)
-
-                if (counts==0).any():
-                    break
-                else:
-                    nbins += 1
-
-            nbins = 5
-            while nbins < len(data1):
-                counts, bins = np.histogram(data1['residuals'],
-                                            bins=nbins)
-                if (counts==0).any():
-                    break
-                else:
-                    nbins += 1
+        if switch_histogram:
+            # Both panels historically use the residual series' bin count.
+            nbins = _histogram_bins(data1['residuals'])
 
             # PLOT HISTOGRAMS
             axh.hist(data1['RV'],
-                        bins=nbins-1, orientation='horizontal', ec=rc.fg, lw=fm_hist['lw'])
+                        bins=nbins, orientation='horizontal', ec=rc.fg, lw=fm_hist['lw'])
             axrh.hist(data1['residuals'],
-                        bins=nbins-1, orientation='horizontal', ec=rc.fg, lw=fm_hist['lw'])
+                        bins=nbins, orientation='horizontal', ec=rc.fg, lw=fm_hist['lw'])
             # HIDE TICKS
             axh.tick_params(axis="x", labelbottom=False, labelsize=fm_tick_xsize)
             axh.tick_params(axis="y", labelleft=False)
@@ -1396,39 +627,29 @@ def plot_KeplerianModel(model_=None, options={}):
             axrh.set_xlabel('Counts', fontsize=fm_label_fs)
 
         # Ticks and labels
-        if True:
-            ax.tick_params(axis="x", labelbottom=False)
-            ax.tick_params(axis="y", labelsize=fm_tick_ysize)
+        ax.tick_params(axis="x", labelbottom=False)
+        ax.tick_params(axis="y", labelsize=fm_tick_ysize)
 
-            axr.tick_params(axis="x", labelsize=fm_tick_xsize)
-            axr.tick_params(axis="y", labelsize=fm_tick_ysize)
+        axr.tick_params(axis="x", labelsize=fm_tick_xsize)
+        axr.tick_params(axis="y", labelsize=fm_tick_ysize)
 
-            #axr.xaxis.set_major_locator(MaxNLocator(5))
+        #axr.xaxis.set_major_locator(MaxNLocator(5))
 
-            #ax.set_title('Keplerian Model', fontsize=fm_title_fs)
-            ax.set_ylabel(r'RVs ($\frac{m}{s}$)', fontsize=fm_label_fs)
-            ax.legend(fontsize=fm_legend_fs)#, framealpha=0)
+        #ax.set_title('Keplerian Model', fontsize=fm_title_fs)
+        ax.set_ylabel(r'RVs ($\frac{m}{s}$)', fontsize=fm_label_fs)
+        ax.legend(fontsize=fm_legend_fs)#, framealpha=0)
 
-            if common_t and not isfold:
-                xlabel_sup = f'BJD (days) + {common_t}'
-            else:
-                xlabel_sup = 'Days'
-                
-            axr.set_xlabel(xlabel_sup, fontsize=fm_label_fs)
-            axr.set_ylabel(r'Residuals ($\frac{m}{s}$)', fontsize=fm_label_fs)
+        if common_t and not isfold:
+            xlabel_sup = f'BJD (days) + {common_t}'
+        else:
+            xlabel_sup = 'Days'
+
+        axr.set_xlabel(xlabel_sup, fontsize=fm_label_fs)
+        axr.set_ylabel(r'Residuals ($\frac{m}{s}$)', fontsize=fm_label_fs)
 
 
         # SPINES
-        if True:
-            for spine in ax.spines.values():
-                spine.set_linewidth(fm_frame_lw)
-            for spine in axr.spines.values():
-                spine.set_linewidth(fm_frame_lw)
-
-            for spine in axh.spines.values():
-                spine.set_linewidth(fm_frame_lw)
-            for spine in axrh.spines.values():
-                spine.set_linewidth(fm_frame_lw)
+        set_spine_width(fig.axes, fm_frame_lw)
 
         fig.savefig(f'{saveloc}{savename}.{plot_fmt}',
                     bbox_inches='tight')
@@ -1445,620 +666,567 @@ def plot_KeplerianModel(model_=None, options={}):
 
 
     # GET ABSOLUTE RESIDUALS
-    if True:
-        # returns data_og, res_og
-        model_og = deepcopy(model_)
-        data_og = model_og.data
-        sol_og = np.array(model_og.get_attr_param('value', flat=True))[model_og.C_]
+    # returns data_og, res_og
+    model_og = deepcopy(model_)
+    data_og = model_og.data
+    sol_og = np.array(model_og.get_attr_param('value', flat=True))[model_og.C_]
 
-        temp_model_func_ = retrieve_model_func(model_og, tail='full_model')
+    temp_model_func_ = retrieve_model_func(model_og, tail='full_model')
 
-        rv0, err0 = temp_model_func_(sol_og)
+    rv0, err0 = temp_model_func_(sol_og)
 
-        
-        data_og['eRV_og'] = data_og['eRV'].copy()
-        data_og['eRV'] = np.sqrt(err0)
-        data_og['residuals'] = data_og['RV'] - rv0
-        data_og['RV'] = data_og['residuals']
+
+    data_og['eRV_og'] = data_og['eRV'].copy()
+    data_og['eRV'] = np.sqrt(err0)
+    data_og['residuals'] = data_og['RV'] - rv0
+    data_og['RV'] = data_og['residuals']
 
 
     # plot full model
-    if True:
-        blocks_keps = [b for b in model_og if b.display_on_data_==True]
-        data_keps = add_blocks_to_data(data_og, blocks_keps, tail='AllKep')
+    blocks_keps = [b for b in model_og if b.display_on_data_==True]
+    data_keps = add_blocks_to_data(data_og, blocks_keps, tail='AllKep')
 
-        x_c = np.linspace(data_keps['BJD'].min(),
-                          data_keps['BJD'].max(),
-                          5000)
-        data_c = pd.DataFrame({'BJD':x_c,
-                               'RV':np.zeros_like(x_c),
-                               'eRV':np.ones_like(x_c),
-                               'eRV_og':np.ones_like(x_c),
-                               'residuals':np.zeros_like(x_c),})
-        
-        data_keps_c = add_blocks_to_data(data_c, blocks_keps, tail='cont_AllKep')
+    data_c = _continuum_frame(data_keps['BJD'])
 
-        mk_dual_plot(data_keps, data_keps_c, savename='KeplerianModel')
+    data_keps_c = add_blocks_to_data(data_c, blocks_keps, tail='cont_AllKep')
 
-        if switch_periodogram:
-            # make periodogram here, with data_keps
-            #print('Periodogram currently disabled!')
-            #print('Correlogram currently disabled!')
-            pass
-
+    mk_dual_plot(data_keps, data_keps_c, savename='KeplerianModel')
 
 
     # plot phases
-    if True:
-        counter = 1
-        for b in blocks_keps:
-            per = b[0].value
-            if b.parameterisation==2 or b.parameterisation==6:
-                per = np.exp(b[0].value) 
-            
-            data_folded = fold_dataframe(deepcopy(data_og), per=per)
-            data_folded = add_blocks_to_data(data_folded, [b], tail=f'FoldKep0{counter}')
+    counter = 1
+    for b in blocks_keps:
+        per = b[0].value
+        if b.parameterisation==2 or b.parameterisation==6:
+            per = np.exp(b[0].value)
 
-            x_c = np.linspace(data_folded['BJD'].min(),
-                              data_folded['BJD'].max(),
-                              5000)
-            data_c = pd.DataFrame({'BJD':x_c,
-                                   'RV':np.zeros_like(x_c),
-                                   'eRV':np.ones_like(x_c),
-                                   'eRV_og':np.ones_like(x_c),
-                                   'residuals':np.zeros_like(x_c),})
-            data_keps_c = add_blocks_to_data(data_c, [b], tail=f'cont_FoldKep0{counter}')
+        data_folded = fold_dataframe(deepcopy(data_og), per=per)
+        data_folded = add_blocks_to_data(data_folded, [b], tail=f'FoldKep0{counter}')
 
-            mk_dual_plot(data_folded, data_keps_c,
-                         savename=f'KeplerianBlock_{counter}',
-                         isfold=True)
-            counter += 1
+        data_c = _continuum_frame(data_folded['BJD'])
+        data_keps_c = add_blocks_to_data(data_c, [b], tail=f'cont_FoldKep0{counter}')
 
-    pass
-    
+        mk_dual_plot(data_folded, data_keps_c,
+                     savename=f'KeplerianBlock_{counter}',
+                     isfold=True)
+        counter += 1
 
 
-def plot_AstrometricModel(model_=None, input_theta=None, options={}):
-    if True:
-        saveplace_ = options['saveloc']
-        savefmt_ = options['format']
-        tail = options['tail']
-        saveloc_plot_ = saveplace_ + f'/plots/models/astrometry_model.{savefmt_}'
-        figsize_ = options['figsize']
+def _iad_plot_runtime(model_, location=None):
+    """Load a separate prediction namespace without changing a live likelihood."""
+    import kepler
 
-        label_fontsize = options['label_fontsize']
-        title_fontsize = options['title_fontsize']
-        tick_labelsize = options['tick_labelsize']
-        line_width = options['line_width']
-        major_tick_length = options['major_tick_length']
-        minor_tick_length = options['minor_tick_length']
-        marker_size = options['marker_size']
-        scatter_size = options['scatter_size']
-        legend_fs = options['legend_fs']
-        fm_frame_lw = options['fm_frame_lw']
-        ceil_step = options['ceil_step']
-
-    model_.model_script_no = 0
-    #temp_script_name = f'temp_astrometry_plot{tail}.py'
-    temp_script_loc = f'{saveplace_}'  # TODO: change
-    temp_plot_script = f'temp_am_plot_{tail}.py'
-
-    dependencies = model_.get_dependencies().tolist()
-    constants = model_.get_constants()
-
-
-    with open(temp_plot_script, 'w') as f:
-        if True:
-            # ASTROMETRY EXCLUSIVE
-            f.write('''
-# dependencies
-if True:
-    import matplotlib.pyplot as pl
-    import matplotlib.gridspec as gridspec
-    import matplotlib.colors as plc
-    from matplotlib.ticker import MaxNLocator, FixedLocator
-    from matplotlib.cm import plasma
-    from matplotlib.colors import Normalize
-    from astropy.time import Time as AstroTime
-    from matplotlib.patches import Polygon, Patch
-    from matplotlib.lines import Line2D   
-    
-    from reddcolors import Palette
-    from astroemperor.canvas import hex2rgb, mk_cmap
-''')
-            # --------
-
-            f.write(open(get_support('init_reddemcee.scr')).read())
-            for d in dependencies:
-                f.write(f'''
-{d}''')
-            f.write('''
-''')
-            for c in constants:
-                f.write(f'''{c} = {constants[c]}
-''')
-
-            model_script_name = model_.write_model(loc=saveplace_,
-                                                tail=tail)
-            f.write(open(model_script_name).read())
+    fixed = np.asarray(model_.mod_fixed, dtype=object)
+    fixed_indices = np.flatnonzero(fixed != None)
+    namespace = {'np': np, 'pd': pd, 'kepler': kepler,
+                 'A_': fixed_indices, 'mod_fixed_': fixed}
+    location = location or getattr(model_, 'output_location', None)
+    if location is None:
+        location = create_directory_structure(
+            getattr(model_, 'target_name', 'astrometry'),
+            base_path=getattr(model_, 'output_base', ''), k=model_.kplan__)
+        model_.output_location = Path(location).resolve()
+    saveloc = str(get_run_temp_directory(location)) + os.sep
+    tail = f'_{Path(location).name}_plot'
+    script = io.StringIO()
+    if getattr(model_, 'joint_astrometry', None):
+        model_._write_joint_astrometry(script, saveloc, tail)
+        exec(compile(script.getvalue(), '<joint astrometry plot model>', 'exec'), namespace)
+        def expanded(theta):
+            result = np.asarray(theta, dtype=float)
+            for index in fixed_indices:
+                result = np.insert(result, index, fixed[index])
+            return result
+        namespace['_expanded_am_theta'] = expanded
+        return namespace
+    model_._save_data_AM(saveloc, tail)
+    model_._write_data_AM(script, saveloc, tail)
+    model_._write_model_AM(script)
+    exec(compile(script.getvalue(), '<IAD plot model>', 'exec'), namespace)
+    with open(get_support('astrometry/plot.00')) as stream:
+        exec(compile(stream.read(), '<astrometry plot helpers>', 'exec'), namespace)
+    return namespace
 
 
-            # astrometry exclusive functions
-            f.write(open(get_support('astrometry/plot.00')).read())
-
-            f.write(f"""
-theta = np.array({input_theta})
-""")
-
-            kc = 1
-            for b in model_:
-                if b.type_=='Keplerian':
-                    f.write(f"""
-slice_kep{kc} = {repr(b.slice)}
-""")
-                    kc += 1
-                elif b.type_=='AstrometryOffset':
-                    f.write(f"""
-theta_am_off = theta[{repr(b.slice)}]
-""")
-                elif b.type_=='AstrometryJitter':
-                    f.write(f"""
-theta_am_jit = theta[{repr(b.slice)}]
-""")
-                
-            # astrometry IAD
-            f.write("""
-ca = 0
-ca_err = 0
-ca_hipp = 0
-go = 0
-nodes = 0
-tt_cats = AM_catalogs_times[1:] - common_t
+def _iad_plot_parameters(model_, input_theta, runtime):
+    if input_theta is None:
+        input_theta = model_.get_attr_param('value_max', flat=True)
+        if not np.isfinite(np.asarray(input_theta, dtype=float)).all():
+            input_theta = model_.get_attr_param('value', flat=True)
+    elif isinstance(input_theta, str):
+        input_theta = ast.literal_eval(input_theta)
+    theta = np.asarray(input_theta, dtype=float)
+    if theta.ndim != 1 or not np.isfinite(theta).all():
+        raise ValueError('Astrometric plotting requires a finite parameter vector')
+    total = len(runtime['mod_fixed_'])
+    fixed = runtime['A_']
+    if len(theta) == total and len(fixed):
+        theta = np.delete(theta, fixed)
+    if len(theta) != total - len(fixed):
+        raise ValueError('Astrometric plot parameters do not match the fitted model')
+    return theta, runtime['_expanded_am_theta'](theta)
 
 
-plx0 = AM_PLX_ref - theta_am_off[2]
+def _iad_plot_data(source, report, orbital, binning='ccd'):
+    """Prepare CCD or transit plot points without changing the likelihood data.
 
-df_hipp_b = data_iad_hipp.copy().groupby("BJD").agg({
-    'IORB': 'mean',
-    'EPOCH': 'mean',
-    'PARF': 'mean',
-    'CPSI': 'mean',
-    'SPSI': 'mean',
-    'RES': 'mean',
-    'SRES': 'mean'}).reset_index()               
-    """)
-            kc = 1
+    Transit means use the complete fitted variance. The same weights combine
+    the model and O-C values, and propagate both formal and fitted errors. Sky
+    errors retain the two principal axes of the mean AL covariance, including
+    the small scan-direction changes within a transit.
+    """
+    if binning not in (None, 'ccd', 'transit'):
+        raise ValueError("IAD plot binning must be 'ccd', 'transit', or None")
+    frame = source['data']
+    times = frame['BJD'].to_numpy(dtype=float)
+    residuals = np.asarray(report['residuals'], dtype=float)
+    variance = np.asarray(report['variance'], dtype=float)
+    formal_variance = frame['SRES'].to_numpy(dtype=float)**2
+    orbital = np.asarray(orbital, dtype=float)
+    directions = frame[['CPSI', 'SPSI']].to_numpy(dtype=float)
+    projected = directions / np.sum(directions**2, axis=1)[:, None]
+    observations = orbital.T + residuals[:, None] * projected
 
-            # TODO: kplan__=0
+    def ccd_segments(uncertainty):
+        displacement = uncertainty[:, None] * projected
+        return np.stack((observations - displacement,
+                         observations + displacement), axis=1)[:, None]
 
-            for b in model_:
-                if b.type_=='Keplerian':
-                    f.write(f"""
-P{kc} = theta[slice_kep{kc}][0]
-tt{kc} = np.linspace(0, P{kc}, 5000)
+    if binning in (None, 'ccd'):
+        return {'times': times, 'residuals': residuals,
+                'sigma': np.sqrt(variance), 'raw_sigma': np.sqrt(formal_variance),
+                'orbital': orbital, 'observations': observations,
+                'sky_total_segments': ccd_segments(np.sqrt(variance)),
+                'sky_formal_segments': ccd_segments(np.sqrt(formal_variance)),
+                'counts': np.ones(len(times), dtype=int), 'binning': 'ccd'}
+    if 'IORB' not in frame or frame['IORB'].isna().any():
+        raise ValueError('Transit plot binning requires an IORB identifier for every CCD')
+    # Factorise the original identifiers directly. Converting int64 transit IDs
+    # to floats would merge distinct Gaia IDs larger than 2**53.
+    codes, identifiers = pd.factorize(frame['IORB'], sort=False)
+    results = []
+    for group in range(len(identifiers)):
+        mask = codes == group
+        weights = 1.0 / variance[mask]
+        weights /= weights.sum()
+        model = np.sum(weights[:, None] * orbital[:, mask].T, axis=0)
+        position = np.sum(weights[:, None] * observations[mask], axis=0)
 
-ca += calc_astro_new_t(theta[slice_kep{kc}], plx0, tt=tt{kc})
-ca_hipp += calc_astro_hipp_binned(theta[slice_kep{kc}], plx0, df_hipp_b)
-go += calc_astro_new_t(theta[slice_kep{kc}], plx0, tt=tt_cats)
-nodes += calc_astro_nodes(theta[slice_kep{kc}], plx0)
-""")
-                    kc += 1
+        def sky_segments(errors):
+            weighted_variance = weights**2 * errors[mask]
+            cov = np.einsum('i,ij,ik->jk', weighted_variance,
+                            projected[mask], projected[mask])
+            values, vectors = np.linalg.eigh(cov)
+            displacement = (vectors * np.sqrt(np.maximum(values, 0.0)))[..., ::-1].T
+            return np.stack((position - displacement, position + displacement), axis=1)
 
-
-            f.write(open(get_support('astrometry/plot.01')).read())
-            
-
-            
-            f.write("""
-# astrometry inputs
-
-def get_projections(iad_df):
-    ca_err = 0
-    t_hip = iad_df['BJD'].values
-    cpsi = iad_df['CPSI'].values
-    spsi = iad_df['SPSI'].values
-    r_al = iad_df['RES'].values
-    sig_al = iad_df['SRES'].values
-
-    hipp_iad_time = t_hip - common_t
-""")
-            
-            kc = 1
-            for b in model_:
-                if b.type_=='Keplerian':
-                    f.write(f"""
-    ca_err += calc_astro_new_t(theta[slice_kep{kc}], plx0, tt=hipp_iad_time)
-""")
-                kc += 1
-            f.write("""
-    x_mod = ca_err[0]
-    y_mod = ca_err[1]
-
-    u = np.column_stack([cpsi, spsi]) 
-    obs = np.column_stack([x_mod, y_mod]) + r_al[:, None]*u
-
-    sres = np.sqrt(sig_al**2 + theta_am_jit[0]**2)
-    seg_lo = obs - sres[:, None]*u
-    seg_hi = obs + sres[:, None]*u
-    segments_long = np.stack([seg_lo, seg_hi], axis=1)
-
-    seg_lo = obs - sig_al[:, None]*u
-    seg_hi = obs + sig_al[:, None]*u
-    segments_short = np.stack([seg_lo, seg_hi], axis=1)
+        results.append((np.sum(weights * times[mask]),
+                        np.sum(weights * residuals[mask]),
+                        np.sqrt(np.sum(weights**2 * variance[mask])),
+                        np.sqrt(np.sum(weights**2 * formal_variance[mask])),
+                        model, position, sky_segments(variance),
+                        sky_segments(formal_variance), int(mask.sum())))
+    keys = ('times', 'residuals', 'sigma', 'raw_sigma', 'orbital',
+            'observations', 'sky_total_segments', 'sky_formal_segments', 'counts')
+    result = {key: np.asarray(value) for key, value in zip(keys, zip(*results))}
+    result['orbital'] = result['orbital'].T
+    result['binning'] = 'transit'
+    return result
 
 
-    return obs, segments_long, segments_short
+def _plot_iad_model(model_, input_theta, options, source_name, display_name, filename):
+    """Plot model-conditioned AL projections and the fitted residuals.
+
+    An IAD scan measures one coordinate. The sky display keeps the fitted
+    cross-scan coordinate and displaces the orbit along the measured direction.
+    Proper motion, parallax and reduction offsets are removed using the same
+    full prediction as the likelihood, including absolute-position GDR4 inputs.
+    """
+    from astropy.time import Time
+    from matplotlib.collections import LineCollection
+
+    data_am = getattr(model_, 'data_AM', None)
+    if (not data_am or source_name not in data_am.get('iad_sources', {})
+            or data_am['iad_sources'][source_name]['data'].empty):
+        raise ValueError('No ' + source_name + ' IAD observations are loaded')
+    options = {} if options is None else dict(options)
+    runtime = _iad_plot_runtime(model_, options.get('saveloc'))
+    theta, expanded = _iad_plot_parameters(model_, input_theta, runtime)
+    source = runtime['IAD_SOURCES'][source_name]
+    report = runtime['loglike_AM_components'](theta, return_diagnostics=True)[source_name]
+    if 'variance' not in report or not np.isfinite(report['loglike']):
+        raise ValueError('Cannot plot an invalid ' + source_name + ' astrometric prediction')
+    orbital = np.asarray(runtime['astrometry_iad_model'](expanded)[:2, source['slice']], dtype=float)
+    planet_slices = runtime['AM_KEPLER_SLICES']
+    if options.get('_planet_index') is not None:
+        planet_slices = [planet_slices[options['_planet_index']]]
+        parallax = runtime['AM_PLX_ref'] - expanded[runtime['AM_OFFSET_SLICE']][2]
+        orbital = np.asarray(runtime['calc_astro_new'](expanded[planet_slices[0]], parallax)
+                             [:2, source['slice']], dtype=float)
+    plot_data = _iad_plot_data(
+        source, report, orbital,
+        binning=options.get('binning', source.get('display_binning', 'ccd')))
+    times, residuals = plot_data['times'], plot_data['residuals']
+    sigma, raw_sigma = plot_data['sigma'], plot_data['raw_sigma']
+    orbital, observations = plot_data['orbital'], plot_data['observations']
+
+    # Use one common JD grid for all orbits; separate phase grids cannot be
+    # summed into a physical multi-planet trajectory.
+    if planet_slices:
+        periods = np.asarray([expanded[parameter_slice][0] for parameter_slice in planet_slices])
+        if not np.isfinite(periods).all() or np.any(periods <= 0):
+            raise ValueError('Astrometric plot orbital periods must be positive')
+        source_times = source['data']['BJD'].to_numpy(dtype=float)
+        span = max(periods.max(), np.ptp(source_times))
+        points = int(options.get('orbit_points', min(20000, max(1500, 32 * span / periods.min()))))
+        from .astrometry.joint_astrometry import elapsed_in_scale
+        curve_times = elapsed_in_scale(
+            np.linspace(source_times.min(), source_times.min() + span, max(points, 2)),
+            runtime['common_t'], runtime['AM_ORBIT_TIME_SCALE'], source.get('time_scale', 'tcb'))
+        curve = np.zeros((6, len(curve_times)))
+        parallax = runtime['AM_PLX_ref'] - expanded[runtime['AM_OFFSET_SLICE']][2]
+        for parameter_slice in planet_slices:
+            curve += runtime['calc_astro_new_t'](expanded[parameter_slice], parallax, tt=curve_times)
+    else:
+        curve = np.zeros((6, 1))
+
+    normalize = plc.Normalize(vmin=times.min(), vmax=times.max() if np.ptp(times) else times[0] + 1)
+    cmap = pl.get_cmap(options.get('cmap', 'plasma'))
+    colors = cmap(normalize(times))
+    width = options.get('line_width', 2)
+    size = options.get('scatter_size', 20)
+    label_size = options.get('label_fontsize', 18)
+    tick_size = options.get('tick_labelsize', 12)
+    title_size = options.get('title_fontsize', 12)
+    with pl.rc_context({'font.family': 'monospace'}):
+        fig, (sky, residual_axis) = pl.subplots(
+            1, 2, figsize=options.get('figsize', (12, 5)), constrained_layout=True)
+        sky.plot(curve[0], curve[1], color='black', linewidth=width, label='Fitted orbit')
+        sky.plot(0, 0, marker='+', color='black', ms=12, mew=2,
+                 ls='none', label='Barycentre', zorder=4)
+        if len(planet_slices) == 1 and options.get('nodes', True):
+            nodes = runtime['calc_astro_nodes'](expanded[planet_slices[0]], parallax)
+            sky.plot(nodes[0, 2:], nodes[1, 2:], color='0.6', ls=':', lw=1)
+            sky.plot([0, nodes[0, 1]], [0, nodes[1, 1]], color='0.6', lw=1)
+        for key, alpha, linewidth in (('sky_total_segments', 0.30, width),
+                                      ('sky_formal_segments', 0.75, 0.8)):
+            segments = plot_data[key]
+            bar_colors = np.repeat(colors, segments.shape[1], axis=0)
+            sky.add_collection(LineCollection(segments.reshape(-1, 2, 2), colors=bar_colors, alpha=alpha,
+                                               linewidths=linewidth, zorder=1))
+        sky.scatter(orbital[0], orbital[1], s=size * 1.5, facecolors='none',
+                    edgecolors=colors, linewidths=1, label=display_name + ' model', zorder=2)
+        point_label = source_name + ' IAD'
+        if plot_data['binning'] == 'transit':
+            point_label += ' (transit means)'
+        sky.scatter(observations[:, 0], observations[:, 1], c=times, cmap=cmap,
+                    norm=normalize, s=size, label=point_label, zorder=3)
+        sky.set_xlabel(r'$\Delta\alpha_*\ [\mathrm{mas}]$', fontsize=label_size)
+        sky.set_ylabel(r'$\Delta\delta\ [\mathrm{mas}]$', fontsize=label_size)
+        sky.set_title('(a) ' + display_name + ' AL projections', fontsize=title_size)
+        format_sky_axis(sky, adjustable='box')
+        sky.legend(loc='best', fontsize=min(options.get('legend_fs', 11), 11), frameon=False)
+
+        # Error bars propagate the fitted variance; thin bars propagate only
+        # formal measurement errors. Binning never changes the likelihood rows.
+        years = Time(times, format='jd', scale=source.get('time_scale', 'tcb')).jyear
+        residual_axis.errorbar(years, residuals, yerr=sigma, fmt='o', ms=2,
+                               color='0.55', ecolor='0.75', alpha=0.6, elinewidth=width)
+        residual_axis.errorbar(years, residuals, yerr=raw_sigma, fmt='none',
+                               ecolor=colors, elinewidth=0.8)
+        residual_axis.scatter(years, residuals, c=times, cmap=cmap, norm=normalize,
+                              s=size, zorder=3)
+        residual_axis.axhline(0, color='0.4', linewidth=1)
+        residual_axis.set_xlabel('Epoch [year]', fontsize=label_size)
+        residual_axis.set_ylabel('O - C [mas]', fontsize=label_size)
+        residual_axis.set_title('(b) ' + display_name + ' residuals', fontsize=title_size)
+        residual_axis.xaxis.set_major_locator(MaxNLocator(5))
+        for axis in (sky, residual_axis):
+            axis.tick_params(which='major', labelsize=tick_size,
+                             length=options.get('major_tick_length', 6), direction='in')
+            axis.tick_params(which='minor', length=options.get('minor_tick_length', 3), direction='in')
+            axis.minorticks_on()
+        set_spine_width((sky, residual_axis), options.get('fm_frame_lw', 1.5))
+        output = Path(options.get('saveloc', '.')) / 'plots' / 'models'
+        output.mkdir(parents=True, exist_ok=True)
+        if options.get('_planet_index') is not None:
+            fig.suptitle(f'Planet {options["_planet_index"] + 1}; other planets removed')
+        fig.savefig(output / (filename + '.' + options.get('format', 'png')),
+                    dpi=options.get('dpi', 150), bbox_inches='tight')
+    pl.close(fig)
+    return fig
 
 
-proj = get_projections(data_iad_hipp0)
-dra_hipp_iad = proj[0][:, 0]
-dde_hipp_iad = proj[0][:, 1]
-
-proj_b = get_projections(df_hipp_b)
-dra_hipp_biad = proj_b[0][:, 0]
-dde_hipp_biad = proj_b[0][:, 1]
+def plot_hipparcos(model_=None, input_theta=None, options=None):
+    """Save the two-panel Hipparcos orbit/AL-residual figure; return its Figure."""
+    if getattr(model_, 'joint_astrometry', None):
+        return _plot_joint_astrometry(model_, input_theta, options, 'hipparcos_model')
+    return _plot_iad_model(model_, input_theta, options, 'HIPP2', 'Hipparcos', 'hipparcos_model')
 
 
-binned_lines_long = proj_b[1]
-binned_lines_shor = proj_b[2]
-
-colors_bin = plasma(Normalize(vmin=df_hipp_b['BJD'].min(),
-                            vmax=df_hipp_b['BJD'].max())(df_hipp_b['BJD']))
-
-""")
-
-            f.write(f"""
-figsize_ = {figsize_}
-saveloc_ = '{saveloc_plot_}'
-label_fontsize = {label_fontsize}
-title_fontsize = {title_fontsize}
-tick_labelsize = {tick_labelsize}
-
-line_width = {line_width}
-major_tick_length = {major_tick_length}
-minor_tick_length = {minor_tick_length}
-marker_size = {marker_size}
-scatter_size = {scatter_size}
-
-legend_fs = {legend_fs}
-fm_frame_lw = {fm_frame_lw}
-ceil_step = {ceil_step}
-
-""")
+def _plot_joint_astrometry(model_, input_theta, options, filename):
+    from .astrometry.astrometry_plotting import plot_joint
+    return plot_joint(model_, input_theta, options, filename)
 
 
-        f.write(open(get_support('astrometry/astrometry.plot')).read())
+def plot_gdr4(model_=None, input_theta=None, options=None):
+    """Save the two-panel GDR4 orbit/AL-residual figure; return its Figure."""
+    if getattr(model_, 'joint_astrometry', None):
+        return _plot_joint_astrometry(model_, input_theta, options, 'gdr4_model')
+    figure = _plot_iad_model(model_, input_theta, options, 'GDR4', 'GDR4', 'gdr4_model')
+    options = dict(options or {})
+    planets = [block for block in model_ if block.type_ == 'Keplerian']
+    figure.planet_figures = []
+    if options.get('per_planet', True):
+        for index in range(len(planets)):
+            figure.planet_figures.append(_plot_iad_model(
+                model_, input_theta, dict(options, _planet_index=index), 'GDR4', 'GDR4',
+                f'gdr4_model_planet_{index + 1}'))
+    return figure
 
-    # run and clean
-    os.system(f'ipython {temp_plot_script}')
-    os.system(f'mv {temp_plot_script} {saveplace_}/temp/{temp_plot_script}')
-    pass
 
+def plot_AstrometricModel(model_=None, input_theta=None, options=None):
+    """Save the selected joint or legacy astrometry figure and return it."""
+    if getattr(model_, "joint_astrometry", None):
+        return _plot_joint_astrometry(model_, input_theta, options, "astrometry_model")
+    from .astrometry.astrometry_plotting import plot_legacy
+    return plot_legacy(model_, input_theta, options)
 
 
 def plot_periodogram_old(my_data, options, tail_name=''):
-    from scipy.signal import lombscargle
-    if options is None:
-        options = {}
-
-    saveplace = options['saveloc'] + '/plots/'
-    plot_fmt = options['format']
-    x = my_data['BJD'] - min(my_data['BJD']) + 0.1
-    y = my_data['residuals']
-    yerr = my_data['eRV']
-
-    # other params
-    Nfreq = 20000
-    periods = np.linspace(x.min(), x.max()/2, Nfreq)
-    ang_freqs = 2 * np.pi / periods
-
-    maxpoints = 5
-    ide = np.arange(maxpoints)+1
-
-    TITLE = 'Residuals Periodogram'
-    xaxis_label = 'Period (days)'
-    yaxis_label = 'Power'
-    title_fontsize = 'large'
-    label_fontsize = 'medium'
-    line_style = '-'
-    line_color = rc.fg
-    hsize, vsize = 10, 8
-    dpi = 80
-    xlog = True
-    ylog = False
-
-    scatter_marker_style = 'o'
-    scatter_size = 40
-    scatter_color = '#FF0000'
-    scatter_alpha = 1
-
-    method = 0
-    t = np.ascontiguousarray(x.values)
-    mag = np.ascontiguousarray(y.values)
-    #dmag = np.ascontiguousarray(yerr.values)
-
-    if method == 0:
-        power = lombscargle(t, mag - np.mean(mag), ang_freqs)
-        N = len(t)
-        power *= 2 / (N * np.std(mag) ** 2)
-
-    # Plot
-    fig, ax = pl.subplots(figsize=(hsize, vsize), dpi=dpi)
-    pl.title(TITLE, fontsize=title_fontsize)
-
-    idx = getExtremePoints(power, typeOfExtreme='max', maxPoints=maxpoints)
-
-    pl.plot(periods, power, ls=line_style, c=line_color)
-    # fap line
-
-    #ax.annotate('0.1% significance level', (3, 0.13))
-    #pl.plot(periods, np.ones_like(periods)*0.12, ls='--', c=line_color, alpha=0.5)
-
-    pl.scatter(periods[idx], power[idx],
-                marker=scatter_marker_style,
-                s=scatter_size, c=scatter_color,
-                alpha=scatter_alpha)
-
-    for i in idx:
-        ax.annotate(f' Max = {np.round(periods[i], 2)}', (periods[i]+10, power[i]))
-
-        ax.set_title(TITLE, fontsize=title_fontsize)
-        ax.set_xlabel(xaxis_label, fontsize=label_fontsize)
-        ax.set_ylabel(yaxis_label, fontsize=label_fontsize)
-
-        if xlog:
-            ax.set_xscale('log')
-        if ylog:
-            ax.set_yscale('log')
-
-    #tabable = np.array([periods[idx][::-1], power[idx][::-1]])
-    #taball = np.vstack([ide, tabable])
-    #headers = ['Rank', 'Period', 'Power']
-
-    #ax.table(cellText=taball.T, colLabels=headers, loc='top right')
-
-    pl.savefig(f'{saveplace}periodogram{tail_name}.{plot_fmt}')
-    pl.close(fig)
+    """Compatibility entry point for the archived Lomb-Scargle plot."""
+    from .legacy_canvas import plot_periodogram_old as legacy_periodogram
+    return legacy_periodogram(my_data, options, tail_name)
 
 
 def plot_periodogram(my_data, options, tail=''):
-    pass
-
+    """Retained compatibility no-op; use plot_periodogram_new for diagnostics."""
 
 
 def make_block_plot(foo):
     if _PLATFORM_SYSTEM == 'Darwin':
         matplotlib.use('Agg')
-    
+
     elif _PLATFORM_SYSTEM == 'Linux':
         matplotlib.use('Agg')
 
     plot_points, plot_args, index, pltd = foo
 
-    if True:
-        ptfmt = pltd['format']
-        scatter_kwargs = pltd['scatter_kwargs']
-        chain_kwargs = pltd['chain_kwargs']
-        vlines_kwargs = pltd['vlines_kwargs']
-        label_kwargs = pltd['label_kwargs']
-        hexbin_kwargs = pltd['hexbin_kwargs']
-        legend_kwargs = pltd['legend_kwargs']
-        tick_params_kwargs = pltd['tick_params_kwargs']
-        colorbar_kwargs = pltd['colorbar_kwargs']
+    ptfmt = pltd['format']
+    scatter_kwargs = pltd['scatter_kwargs']
+    chain_kwargs = pltd['chain_kwargs']
+    vlines_kwargs = pltd['vlines_kwargs']
+    label_kwargs = pltd['label_kwargs']
+    hexbin_kwargs = pltd['hexbin_kwargs']
+    legend_kwargs = pltd['legend_kwargs']
+    tick_params_kwargs = pltd['tick_params_kwargs']
+    colorbar_kwargs = pltd['colorbar_kwargs']
 
-        vlines_alpha = 0.75
+    vlines_alpha = 0.75
 
-        if pltd['paper_mode']:
-            #pltd['fs_supt'] = 48#24
-            #pltd['fs_supylabel'] = 44#22
-            pltd['fs_xlabel'] = 28#14
-            fm_frame_lw = 6#3
-            pltd['figsize_xaxis'] = 20#10
-        
-        else:
-            pltd['fs_supt'] = 24
-            pltd['fs_supylabel'] = 22
-            pltd['fs_xlabel'] = 14
-            pltd['figsize_xaxis'] = 10
+    if pltd['paper_mode']:
+        #pltd['fs_supt'] = 48#24
+        #pltd['fs_supylabel'] = 44#22
+        pltd['fs_xlabel'] = 28#14
+        fm_frame_lw = 6#3
+        pltd['figsize_xaxis'] = 20#10
 
-            fm_frame_lw = 3
+    else:
+        pltd['fs_supt'] = 24
+        pltd['fs_supylabel'] = 22
+        pltd['fs_xlabel'] = 14
+        pltd['figsize_xaxis'] = 10
 
-            pl_scatter_alpha = 0.7
-            pl_scatter_size = 10  #2
-            fm_tick_xsize = 20  #20
-            fm_tick_ysize = 20  #20
-            plt_vlines_lw = 2#2
-            pl_label_fs = 22#22
+        fm_frame_lw = 3
 
+        pl_scatter_alpha = 0.7
+        pl_scatter_size = 10  #2
+        fm_tick_xsize = 20  #20
+        fm_tick_ysize = 20  #20
+        plt_vlines_lw = 2#2
+        pl_label_fs = 22#22
 
 
-        ch1, lk0 = plot_points  # chains[t], likes[t]
-        b, t = plot_args
+    ch1, lk0 = plot_points  # chains[t], likes[t]
+    b, t = plot_args
 
-        # plot_options as a dict: figsize_xaxis, fs_supt, fs_supylabel, fs_xlabel, pt_fmt
-        XT_ = []
-        XTL_ = []
-        XL_ = []
+    # plot_options as a dict: figsize_xaxis, fs_supt, fs_supylabel, fs_xlabel, pt_fmt
+    XT_ = []
+    XTL_ = []
+    XL_ = []
 
-        YT_ = []
-        YTL_ = []
-        YL_ = []
-        for mode in pltd['modes']:
-            # correct fig size for the iteration
-            elongatex = 2.2 if mode != 0 else 0
-            elongatey = 2 if b.ndim_ == 1 else 0.5
-            #if mode == 1:
-            #    elongatey += 5
+    YT_ = []
+    YTL_ = []
+    YL_ = []
+    for mode in pltd['modes']:
+        # correct fig size for the iteration
+        elongatex = 2.2 if mode != 0 else 0
+        elongatey = 2 if b.ndim_ == 1 else 0.5
+        #if mode == 1:
+        #    elongatey += 5
 
-            fig, axes = pl.subplots(b.ndim_,
-                                    figsize=(pltd['figsize_xaxis'] + elongatex,
-                                                        b.ndim_*6 + elongatey)
-                                                        )
-            # fig.suptitle(f'Posteriors {b.name_}', fontsize=pltd['fs_supt'])
-            #fig.supylabel('Log Posterior', fontsize=pltd['fs_supylabel'])
+        fig, axes = pl.subplots(b.ndim_,
+                                figsize=(pltd['figsize_xaxis'] + elongatex,
+                                                    b.ndim_*6 + elongatey)
+                                                    )
+        # fig.suptitle(f'Posteriors {b.name_}', fontsize=pltd['fs_supt'])
+        #fig.supylabel('Log Posterior', fontsize=pltd['fs_supylabel'])
 
-            
-            minl, maxl = min(lk0), max(lk0)
 
-            for pi in range(b.ndim_):
-                ch0 = ch1[:, b.cpointer[pi]]
+        minl, maxl = min(lk0), max(lk0)
 
-                ax = axes if b.ndim_ == 1 else axes[pi]
+        for pi in range(b.ndim_):
+            ch0 = ch1[:, b.cpointer[pi]]
 
-                param = b[b.C_][pi]
-                _param_value_max = param.value_max
-                _param_value_mean = param.value_mean
+            ax = axes if b.ndim_ == 1 else axes[pi]
 
-                # plot on mode
-                if mode == 0:
-                    ax.scatter(ch0, lk0,
-                               c=Color_Cycler[b.bnumber_-1],**scatter_kwargs)
+            param = b[b.C_][pi]
+            _param_value_max = param.value_max
+            _param_value_mean = param.value_mean
 
-                if mode == 1:
-                    cmap = mk_cmap([Color_Cycler[b.bnumber_-1]], ncolors=100)
+            # plot on mode
+            if mode == 0:
+                ax.scatter(ch0, lk0,
+                           c=Color_Cycler[b.bnumber_-1],**scatter_kwargs)
 
-                    hb = ax.hexbin(ch0, lk0,
-                                   cmap=cmap,
-                                   **hexbin_kwargs)
-                    
-                    cb = fig.colorbar(hb, ax=ax, pad=0.02)
-                    cb.set_label('log10(N)', **colorbar_kwargs)
-                    
+            if mode == 1:
+                cmap = mk_cmap([Color_Cycler[b.bnumber_-1]], ncolors=100)
+
+                hb = ax.hexbin(ch0, lk0,
+                               cmap=cmap,
+                               **hexbin_kwargs)
+
+                cb = fig.colorbar(hb, ax=ax, pad=0.02)
+                cb.set_label('log10(N)', **colorbar_kwargs)
+
+            if mode == 2:
+                # MAKE COLORMAP
+                cmap = mk_cmap([Color_Cycler[b.bnumber_-1]], ncolors=100)
+
+                # MAKE HEATMAP
+                gaussian_sigma = 8
+                img, extent = mini_heatmap(ch0, lk0, gaussian_sigma)
+
+                # ADJUST
+
+
+                # PLOT
+                imsh = ax.imshow(img, extent=extent,
+                                 origin='lower', cmap=cmap,
+                                 aspect='auto')
+
+                cb = fig.colorbar(imsh, ax=ax, pad=0.02)
+                cb.set_label(f'Counts x {len(lk0)}',
+                             **colorbar_kwargs)
+
+                _param_value_max = (param.value_max - min(ch0)) / (max(ch0) - min(ch0)) * 4
+                _param_value_mean = (param.value_mean - min(ch0)) / (max(ch0) - min(ch0)) * 4
+                minl = 0
+                maxl = 1
+
+            if mode == 3:
+                ax.plot(ch0.T,
+                        color=pltd['colors'][b.bnumber_-1],
+                        **chain_kwargs)
+
+            # ACCOMODATE TICKS
+            if mode == 1 or mode == 2:
+                xticks_ = XT_[pi]
+                xticks_labels_ = XTL_[pi]
+                xticks_lims_ = XL_[pi]
+
+                yticks_ = YT_[pi]
+                yticks_labels_ = YTL_[pi]
+                yticks_lims_ = YL_[pi]
+
+                my_xticks = xticks_
+                my_yticks = yticks_
                 if mode == 2:
-                    # MAKE COLORMAP
-                    cmap = mk_cmap([Color_Cycler[b.bnumber_-1]], ncolors=100)
+                    my_xticks = (xticks_ - xticks_lims_[0]) / (xticks_lims_[1] - xticks_lims_[0]) * (ax.get_xlim()[1] - ax.get_xlim()[0]) - ax.get_xlim()[0]
+                    my_yticks = (yticks_ - yticks_lims_[0]) / (yticks_lims_[1] - yticks_lims_[0]) * (ax.get_ylim()[1] - ax.get_ylim()[0]) + ax.get_ylim()[0]
 
-                    # MAKE HEATMAP
-                    gaussian_sigma = 8
-                    img, extent = mini_heatmap(ch0, lk0, gaussian_sigma)
+                ax.set_xticks(my_xticks)
+                ax.set_xticklabels(xticks_labels_)
 
-                    # ADJUST
+                ax.set_yticks(my_yticks)
+                ax.set_yticklabels(yticks_labels_)
+                #ax.yaxis.set_tick_params(which="major")
 
-
-                    # PLOT
-                    imsh = ax.imshow(img, extent=extent,
-                                     origin='lower', cmap=cmap,
-                                     aspect='auto')
-                    
-                    cb = fig.colorbar(imsh, ax=ax, pad=0.02)
-                    cb.set_label(f'Counts x {len(lk0)}',
-                                 **colorbar_kwargs)
-
-                    _param_value_max = (param.value_max - min(ch0)) / (max(ch0) - min(ch0)) * 4
-                    _param_value_mean = (param.value_mean - min(ch0)) / (max(ch0) - min(ch0)) * 4
-                    minl = 0
-                    maxl = 1
-
-                if mode == 3:
-                    ax.plot(ch0.T,
-                            color=pltd['colors'][b.bnumber_-1],
-                            **chain_kwargs)
-                    
-                # ACCOMODATE TICKS
-                if mode == 1 or mode == 2:
-                    xticks_ = XT_[pi]
-                    xticks_labels_ = XTL_[pi]
-                    xticks_lims_ = XL_[pi]
-
-                    yticks_ = YT_[pi]
-                    yticks_labels_ = YTL_[pi]
-                    yticks_lims_ = YL_[pi]
-
-                    my_xticks = xticks_
-                    my_yticks = yticks_
-                    if mode == 2:
-                        my_xticks = (xticks_ - xticks_lims_[0]) / (xticks_lims_[1] - xticks_lims_[0]) * (ax.get_xlim()[1] - ax.get_xlim()[0]) - ax.get_xlim()[0]
-                        my_yticks = (yticks_ - yticks_lims_[0]) / (yticks_lims_[1] - yticks_lims_[0]) * (ax.get_ylim()[1] - ax.get_ylim()[0]) + ax.get_ylim()[0]
-
-                    ax.set_xticks(my_xticks)
-                    ax.set_xticklabels(xticks_labels_)
-
-                    ax.set_yticks(my_yticks)
-                    ax.set_yticklabels(yticks_labels_)
-                    #ax.yaxis.set_tick_params(which="major")
-
-                ax.tick_params(axis='x', labelrotation=45, **tick_params_kwargs)
-                ax.tick_params(axis='y', **tick_params_kwargs)
-                    
-
-                # Draw max and mean
-                if mode == 3:
-                    ax.hlines(_param_value_max,
-                                colors=rc.fg,
-                                xmin=0,
-                                xmax=len(ch0),
-                                ls='-',
-                                label=f'max = {np.round(param.value_max, 3)}',
-                                **vlines_kwargs)
-                    ax.hlines(_param_value_mean,
-                                colors=rc.fg,
-                                xmin=0,
-                                xmax=len(ch0),
-                                ls='-',
-                                label=f'max = {np.round(param.value_mean, 3)}',
-                                **vlines_kwargs)
-
-                    
-                    ax.set_ylabel(f'{param.name} {param.unit}',
-                                  **label_kwargs)
-                    
-                    ax.set_xlabel(f'Steps',
-                                  **label_kwargs)
-                    
-                    
-                else:
-                    ax.vlines(_param_value_max,
-                                ymin=minl,
-                                ymax=maxl,
-                                colors=rc.fg,
-                                ls='-',
-                                label=f'max = {np.round(param.value_max, 3)}',
-                                **vlines_kwargs)
-                    ax.vlines(_param_value_mean,
-                                ymin=minl,
-                                ymax=maxl,
-                                colors=rc.fg,
-                                ls='--',
-                                label=f'mean = {np.round(param.value_mean, 3)}',
-                                **vlines_kwargs)
-                
-                    ax.set_xlabel(f'{param.name} {param.unit}',
-                                  **label_kwargs)
-                    ax.set_ylabel('Log P',
-                                  **label_kwargs)
-
-                ax.legend(**legend_kwargs)
-
-                # SPINES
-                if True:
-                    for spine in ax.spines.values():
-                        spine.set_linewidth(fm_frame_lw)
-
-                if mode == 0:
-                    XT_.append(deepcopy(ax.get_xticks()))
-                    XTL_.append(deepcopy(ax.get_xticklabels()))
-                    XL_.append(deepcopy(ax.get_xlim()))
-
-                    YT_.append(deepcopy(ax.get_yticks()))
-                    YTL_.append(deepcopy(ax.get_yticklabels()))
-                    YL_.append(deepcopy(ax.get_ylim()))
+            ax.tick_params(axis='x', labelrotation=45, **tick_params_kwargs)
+            ax.tick_params(axis='y', **tick_params_kwargs)
 
 
-            
-            pl.tight_layout()
-            
-            
-            
-            mdname = pltd['modes_names'][mode]
-            pl.savefig(pltd['saveloc']+f'/plots/posteriors/{mdname}/{t}_temp/{b.name_}.{ptfmt}',
-                            bbox_inches='tight')
+            # Draw max and mean
+            if mode == 3:
+                ax.hlines(_param_value_max,
+                            colors=rc.fg,
+                            xmin=0,
+                            xmax=len(ch0),
+                            ls='-',
+                            label=f'max = {np.round(param.value_max, 3)}',
+                            **vlines_kwargs)
+                ax.hlines(_param_value_mean,
+                            colors=rc.fg,
+                            xmin=0,
+                            xmax=len(ch0),
+                            ls='-',
+                            label=f'max = {np.round(param.value_mean, 3)}',
+                            **vlines_kwargs)
 
-            pl.close()
 
-    #del plot_points
-    #del plot_args
+                ax.set_ylabel(f'{param.name} {param.unit}',
+                              **label_kwargs)
+
+                ax.set_xlabel(f'Steps',
+                              **label_kwargs)
+
+
+            else:
+                ax.vlines(_param_value_max,
+                            ymin=minl,
+                            ymax=maxl,
+                            colors=rc.fg,
+                            ls='-',
+                            label=f'max = {np.round(param.value_max, 3)}',
+                            **vlines_kwargs)
+                ax.vlines(_param_value_mean,
+                            ymin=minl,
+                            ymax=maxl,
+                            colors=rc.fg,
+                            ls='--',
+                            label=f'mean = {np.round(param.value_mean, 3)}',
+                            **vlines_kwargs)
+
+                ax.set_xlabel(f'{param.name} {param.unit}',
+                              **label_kwargs)
+                ax.set_ylabel('Log P',
+                              **label_kwargs)
+
+            ax.legend(**legend_kwargs)
+
+            # SPINES
+            set_spine_width((ax,), fm_frame_lw)
+
+            if mode == 0:
+                XT_.append(deepcopy(ax.get_xticks()))
+                XTL_.append(deepcopy(ax.get_xticklabels()))
+                XL_.append(deepcopy(ax.get_xlim()))
+
+                YT_.append(deepcopy(ax.get_yticks()))
+                YTL_.append(deepcopy(ax.get_yticklabels()))
+                YL_.append(deepcopy(ax.get_ylim()))
+
+
+        pl.tight_layout()
+
+
+        mdname = pltd['modes_names'][mode]
+        pl.savefig(pltd['saveloc']+f'/plots/posteriors/{mdname}/{t}_temp/{b.name_}.{ptfmt}',
+                        bbox_inches='tight')
+
+        pl.close()
+
     gc.collect()
-    pass
 
 
 def super_plots(chains=[], posts=[], options={}, my_model=None, ncores=None):
@@ -2075,11 +1243,9 @@ def super_plots(chains=[], posts=[], options={}, my_model=None, ncores=None):
     # make folders
     for mode in options['modes']:
         for t in temps:
-            try:
-                os.makedirs(saveplace+f'/plots/posteriors/{modes_names[mode]}/{t}_temp')
-            except:
-                pass
-        
+            Path(saveplace, 'plots', 'posteriors', modes_names[mode],
+                 f'{t}_temp').mkdir(parents=True, exist_ok=True)
+
     plot_pt_list = []
     plot_list = []
     for ti in temps:
@@ -2099,26 +1265,10 @@ def super_plots(chains=[], posts=[], options={}, my_model=None, ncores=None):
                       plot_list[i],
                       i,
                       options])
-        if (i+1) % ncores == 0:
-            with Pool(ncores) as pool:
-                for _ in tqdm(pool.imap_unordered(make_block_plot, tasks), total=len(tasks)):
-                    pass
-
-            pl.close('all')
-            gc.collect()
+        if len(tasks) == ncores:
+            _run_plot_batch(tasks, ncores)
             tasks = []
-        
-        if (i+1) == num_plots:
-            with Pool(ncores) as pool:
-                for _ in tqdm(pool.imap_unordered(make_block_plot, tasks), total=len(tasks)):
-                    pass
-
-            pl.close('all')
-            gc.collect()
-            tasks = []
-
-        
-    
+    _run_plot_batch(tasks, ncores)
     return
 
 
@@ -2142,273 +1292,258 @@ def plot_histograms(chains=[], posts=[], options={}, my_model=None, ncores=None)
     label_kwargs = {'fontsize':pl_label_fs}
     # make folders
     for t in temps:
-        try:
-            os.makedirs(saveplace+f'/plots/histograms/{t}_temp')
-        except:
-            pass
+        Path(saveplace, 'plots', 'histograms', f'{t}_temp').mkdir(
+            parents=True, exist_ok=True)
 
     # plotting routine
     pbartot = np.sum([1 if b.ndim_ > 0 else 0 for b in my_model]) * len(temps)
     pbar = tqdm(total=pbartot)
     for ti in temps:
         for b in my_model:
-            if True:
-                if b.ndim_ > 0:
-                    ch0 = chains[ti]
-                    pt = posts[ti]
+            if b.ndim_ > 0:
+                ch0 = chains[ti]
+                pt = posts[ti]
 
-                    fig, axes = pl.subplots(b.ndim_,
-                                        figsize=(figsize_xaxis,
-                                                b.ndim_*6 + 1)
+                fig, axes = pl.subplots(b.ndim_,
+                                    figsize=(figsize_xaxis,
+                                            b.ndim_*6 + 1)
+                                        )
+                fig.suptitle(f'Posteriors {b.name_}', fontsize=fs_supt)
+                fig.supylabel('Norm Density', fontsize=fs_supylabel)
+
+
+                for pi in range(b.ndim_):
+                    param = b[b.C_][pi]
+                    try:
+                        ch = ch0[:, b.cpointer[pi]]
+                        ax = axes if b.ndim_ == 1 else axes[pi]
+
+
+                        # first histogram of the data
+                        n, bins = np.histogram(ch, bins=num_bins, density=dens_bool)
+
+                        # Get the maximum and the data around it!!
+                        maxi = ch[np.where(pt == np.amax(pt))][0]
+                        dif = np.fabs(maxi - bins)
+                        his_max = bins[np.where(dif == np.amin(dif))]
+
+                        res = np.where(n == 0)[0]  # Find the zeros!!
+                        if res.size:
+                            if len(res) > 2:
+                                for j in range(len(res)):
+                                    if res[j + 2] - res[j] == 2:
+                                        sub = j
+                                        break
+                            else:
+                                sub = res[0]
+
+                            # Get the data subset!!
+                            if bins[sub] > his_max:
+                                pt = pt[np.where(ch <= bins[sub])]
+                                ch = ch[np.where(ch <= bins[sub])]
+                            else:
+                                pt = pt[np.where(ch >= bins[sub])]
+                                ch = ch[np.where(ch >= bins[sub])]
+
+
+                        # Get the maximum and the data around it!!
+                        _param_value_max = param.value_max
+                        _param_value_mean = param.value_mean
+
+                        mu, sigma = norm.fit(ch)
+                    except (ValueError, FloatingPointError) as error:
+                        logging.getLogger(__name__).warning(
+                            'Histogram data unavailable for %s: %s', param.name, error)
+                        continue
+
+                    n, bins, patches = ax.hist(ch,
+                                            num_bins,
+                                            density=True,
+                                            facecolor=Color_Cycler[b.bnumber_-1],
+                                            edgecolor=rc.bg,
+                                            linewidth=3,
+                                            alpha=0.6,
                                             )
-                    fig.suptitle(f'Posteriors {b.name_}', fontsize=fs_supt)
-                    fig.supylabel('Norm Density', fontsize=fs_supylabel)
+
+                    var = sigma**2.
+
+                    # Some Stats!!
+                    skew0 = np.round(skew(ch), 3)
+                    kurt0 = np.round(kurtosis(ch), 3)
+                    medi0 = np.round(np.median(ch), 3)
+                    mode0 = np.round(mode(ch)[0], 3)
+
+                    mu0 = np.round(mu, 3)
+                    var0 = np.round(var, 3)
 
 
+                    # Make a model x-axis!!
+                    span = bins[len(bins) - 1] - bins[0]
+                    bins_x = ((np.arange(num_bins * 100.) /
+                            (num_bins * 100.)) * span) + bins[0]
 
-                    for pi in range(b.ndim_):
-                        param = b[b.C_][pi]
-                        try:
-                            ch = ch0[:, b.cpointer[pi]]
-                            ax = axes if b.ndim_ == 1 else axes[pi]
+                    # Renormalised to the histogram maximum!!
+                    y = np.exp(-np.power((bins_x - mu) / sigma, 2.) / 2.) * np.amax(n)
 
+                    ax.plot(bins_x, y, rc.bg, linewidth=4)
+                    ax.plot(bins_x, y, 'r', linewidth=3)
 
-                            mu, sigma = norm.fit(ch)
-                            # first histogram of the data
-                            n, bins = np.histogram(ch, bins=num_bins, density=dens_bool)
+                    ax.set_xlabel(f'{param.name} {param.unit}',
+                                **label_kwargs)
 
-                            # Get the maximum and the data around it!!
-                            maxi = ch[np.where(pt == np.amax(pt))][0]
-                            dif = np.fabs(maxi - bins)
-                            his_max = bins[np.where(dif == np.amin(dif))]
-
-                            res = np.where(n == 0)[0]  # Find the zeros!!
-                            if res.size:
-                                if len(res) > 2:
-                                    for j in range(len(res)):
-                                        if res[j + 2] - res[j] == 2:
-                                            sub = j
-                                            break
-                                else:
-                                    sub = res[0]
-
-                                # Get the data subset!!
-                                if bins[sub] > his_max:
-                                    pt = pt[np.where(ch <= bins[sub])]
-                                    ch = ch[np.where(ch <= bins[sub])]
-                                else:
-                                    pt = pt[np.where(ch >= bins[sub])]
-                                    ch = ch[np.where(ch >= bins[sub])]
+                    ax.tick_params(axis='x', labelsize=fm_tick_xsize)
+                    ax.tick_params(axis='y', labelsize=fm_tick_ysize)
 
 
-                            # Get the maximum and the data around it!!
-                            _param_value_max = param.value_max
-                            _param_value_mean = param.value_mean
+                    # Get the axis positions!!
+                    ymin, ymax = ax.get_ylim()
+                    xmin, xmax = ax.get_xlim()
 
-                            n, bins, patches = ax.hist(ch,
-                                                    num_bins,
-                                                    density=True,
-                                                    facecolor=Color_Cycler[b.bnumber_-1],
-                                                    edgecolor=rc.bg,
-                                                    linewidth=3,
-                                                    alpha=0.6,
-                                                    )
-
-                            mu, sigma = norm.fit(ch)
-                            var = sigma**2.
-
-                            # Some Stats!!
-                            skew0 = np.round(skew(ch), 3)
-                            kurt0 = np.round(kurtosis(ch), 3)
-                            medi0 = np.round(np.median(ch), 3)
-                            mode0 = np.round(mode(ch)[0], 3)
-
-                            mu0 = np.round(mu, 3)
-                            var0 = np.round(var, 3)
+                    ax.text(xmax - (xmax - xmin) * 0.65, ymax - (ymax - ymin)
+                            * 0.1, r"$\mathcal{N}(\mu_1,\sigma^2,\mu_3,\mu_4)$", size=28)
 
 
-                            # Make a model x-axis!!
-                            span = bins[len(bins) - 1] - bins[0]
-                            bins_x = ((np.arange(num_bins * 100.) /
-                                    (num_bins * 100.)) * span) + bins[0]
-
-                            # Renormalised to the histogram maximum!!
-                            y = np.exp(-np.power((bins_x - mu) / sigma, 2.) / 2.) * np.amax(n)
-
-                            ax.plot(bins_x, y, rc.bg, linewidth=4)
-                            ax.plot(bins_x, y, 'r', linewidth=3)
-
-                            ax.set_xlabel(f'{param.name} {param.unit}',
-                                        **label_kwargs)
-
-                            ax.tick_params(axis='x', labelsize=fm_tick_xsize)
-                            ax.tick_params(axis='y', labelsize=fm_tick_ysize)
+                    left_fact = 0.9
+                    right_fact = 0.4
+                    textsize = 26
+                    ax.text(xmax - (xmax - xmin) * left_fact, ymax - (ymax - ymin)
+                            * 0.180, r"$\mu_1 ={}$".format(mu0), size=textsize)
+                    ax.text(xmax - (xmax - xmin) * left_fact, ymax - (ymax - ymin)
+                            * 0.265, r"$\sigma^2 ={}$".format(var0), size=textsize)
+                    ax.text(xmax - (xmax - xmin) * left_fact, ymax - (ymax - ymin)
+                            * 0.350, r"$\mu_3 ={}$".format(skew0), size=textsize)
 
 
-                            # Get the axis positions!!
-                            ymin, ymax = ax.get_ylim()
-                            xmin, xmax = ax.get_xlim()
-
-                            ax.text(xmax - (xmax - xmin) * 0.65, ymax - (ymax - ymin)
-                                    * 0.1, r"$\mathcal{N}(\mu_1,\sigma^2,\mu_3,\mu_4)$", size=28)
-
-
-                            left_fact = 0.9
-                            right_fact = 0.4
-                            textsize = 26
-                            ax.text(xmax - (xmax - xmin) * left_fact, ymax - (ymax - ymin)
-                                    * 0.180, r"$\mu_1 ={}$".format(mu0), size=textsize)
-                            ax.text(xmax - (xmax - xmin) * left_fact, ymax - (ymax - ymin)
-                                    * 0.265, r"$\sigma^2 ={}$".format(var0), size=textsize)
-                            ax.text(xmax - (xmax - xmin) * left_fact, ymax - (ymax - ymin)
-                                    * 0.350, r"$\mu_3 ={}$".format(skew0), size=textsize)
+                    ax.text(xmax - (xmax - xmin) * right_fact, ymax - (ymax - ymin)
+                            * 0.180, r"$\mu_4 ={}$".format(kurt0), size=textsize)
+                    ax.text(xmax - (xmax - xmin) * right_fact, ymax - (ymax - ymin)
+                            * 0.265, r"$Median ={}$".format(medi0), size=textsize)
+                    ax.text(xmax - (xmax - xmin) * right_fact, ymax - (ymax - ymin)
+                            * 0.350, r"$Mode ={}$".format(mode0), size=textsize)
 
 
-                            ax.text(xmax - (xmax - xmin) * right_fact, ymax - (ymax - ymin)
-                                    * 0.180, r"$\mu_4 ={}$".format(kurt0), size=textsize)
-                            ax.text(xmax - (xmax - xmin) * right_fact, ymax - (ymax - ymin)
-                                    * 0.265, r"$Median ={}$".format(medi0), size=textsize)
-                            ax.text(xmax - (xmax - xmin) * right_fact, ymax - (ymax - ymin)
-                                    * 0.350, r"$Mode ={}$".format(mode0), size=textsize)
+                pl.tight_layout()
+                pl.savefig(saveplace+f'/plots/histograms/{ti}_temp/{b.name_}.{ptfmt}',
+                            bbox_inches='tight')
 
-                        except Exception:
-                            print(f'Failed to plot the {param.name} histogram')
-
-                    pl.tight_layout()
-                    pl.savefig(saveplace+f'/plots/histograms/{ti}_temp/{b.name_}.{ptfmt}',
-                                bbox_inches='tight')
-
-                    pl.close()
-                    pbar.update(1)
+                pl.close()
+                pbar.update(1)
 
 
     pbar.close()
     gc.collect()
-    pass
 
-#plot_histograms(sim.chain, sim.posts, sim.plot_histograms, sim.model)
 
 def plot_betas(betas=[], logls=[], setup=[], Z=0, options={}):
     cmap = matplotlib.colormaps['plasma']
     colors = cmap(np.linspace(0, 0.85, setup[0]))
     # TODO check if this works
 
-    if True:
-        saveplace = options['saveloc']
+    saveplace = options['saveloc']
 
-        title_fs = options['title_fs']
-        title_la = 'Temperature Ladder'
+    title_fs = options['title_fs']
+    title_la = 'Temperature Ladder'
 
-        xaxis_fs = options['xaxis_fs']
-        xaxis_la = r'$\beta$'
+    xaxis_fs = options['xaxis_fs']
+    xaxis_la = r'$\beta$'
 
-        yaxis_fs = options['yaxis_fs']
-        yaxis_la = r'$E[\log \mathcal{L}]_\beta$'
+    yaxis_fs = options['yaxis_fs']
+    yaxis_la = r'$E[\log \mathcal{L}]_\beta$'
 
-        fm_tick_xsize = 14
-        fm_tick_ysize = 14
-        ptfmt = options['format']
+    fm_tick_xsize = 14
+    fm_tick_ysize = 14
+    ptfmt = options['format']
 
-        pbar = tqdm(total=1)
+    pbar = tqdm(total=1)
 
 
-    with contextlib.suppress(Exception):
-        os.makedirs(saveplace + '/plots/betas')
+    Path(saveplace, 'plots', 'betas').mkdir(parents=True, exist_ok=True)
 
     my_text = rf'Evidence: {np.round(Z[0], 3)} $\pm$ {np.round(Z[1], 3)}'
 
-    if True:
-        fig, ax = pl.subplots()
-        for ti in range(setup[0]):
-            bet = betas[ti]
-            ax.plot(bet, np.ones_like(bet)*logls[ti], color=colors[ti], alpha=0.7)
-            ax.plot(bet[-1], logls[ti], color=colors[ti], marker='o')
+    fig, ax = pl.subplots()
+    for ti in range(setup[0]):
+        bet = betas[ti]
+        ax.plot(bet, np.ones_like(bet)*logls[ti], color=colors[ti], alpha=0.7)
+        ax.plot(bet[-1], logls[ti], color=colors[ti], marker='o')
 
-        ylims = ax.get_ylim()
-        
-        betas0 = [x[-1] for x in betas]
-        ax.fill_between(betas0, logls,
-                        y2=0,
-                        color=rc.fg,
-                        #color='w',
-                        alpha=0.25)
-        
-        ax.set_ylim(ylims)
+    ylims = ax.get_ylim()
 
-    if True:
-        ax.scatter([], [], alpha=0, label=my_text)
-        pl.legend(loc=4)
-        ax.set_xlabel(xaxis_la, fontsize=xaxis_fs)
-        ax.set_ylabel(yaxis_la, fontsize=yaxis_fs)
-        
-        ax.set_xlim([0, 1])
-        pl.tight_layout()
-        pl.savefig(f'{saveplace}/plots/betas/beta_ladder.{ptfmt}',
-                                    bbox_inches='tight')
-        pl.close()
+    betas0 = [x[-1] for x in betas]
+    ax.fill_between(betas0, logls,
+                    y2=0,
+                    color=rc.fg,
+                    #color='w',
+                    alpha=0.25)
+
+    ax.set_ylim(ylims)
+
+    ax.scatter([], [], alpha=0, label=my_text)
+    pl.legend(loc=4)
+    ax.set_xlabel(xaxis_la, fontsize=xaxis_fs)
+    ax.set_ylabel(yaxis_la, fontsize=yaxis_fs)
+
+    ax.set_xlim([0, 1])
+    pl.tight_layout()
+    pl.savefig(f'{saveplace}/plots/betas/beta_ladder.{ptfmt}',
+                                bbox_inches='tight')
+    pl.close()
 
     pbar.update(1)
     pbar.close()
 
 
 def plot_rates(betas=[], tsw=[], smd=[], setup=[], options={}, run_config={}):
-    if True:
-        saveplace = options['saveloc']
-        ptfmt = options['format']
-        pbar = tqdm(total=setup[0]-1)
-        cmap = matplotlib.colormaps['plasma']
-        colors = cmap(np.linspace(0, 0.85, setup[0]))
-        window = options['window']
-        adapt_batches = run_config['adaptation_batches']
-        adapt_nsweeps = run_config['adaptation_nsweeps']
+    saveplace = options['saveloc']
+    ptfmt = options['format']
+    pbar = tqdm(total=setup[0]-1)
+    cmap = matplotlib.colormaps['plasma']
+    colors = cmap(np.linspace(0, 0.85, setup[0]))
+    window = options['window']
+    adapt_batches = run_config['adaptation_batches']
+    adapt_nsweeps = run_config['adaptation_nsweeps']
 
 
-    with contextlib.suppress(Exception):
-        os.makedirs(saveplace + '/plots/betas')
+    Path(saveplace, 'plots', 'betas').mkdir(parents=True, exist_ok=True)
 
-    if True:
-        fig, axes = pl.subplots(3, 1, figsize=(10, 7), sharex=True)
+    fig, axes = pl.subplots(3, 1, figsize=(10, 7), sharex=True)
 
-        #x0 = np.arange(setup[2]) * setup[3]
+    #x0 = np.arange(setup[2]) * setup[3]
 
-        for t in range(setup[0]-1):
-            # PLOT BETAS
-            y_bet = betas[t]
-            axes[0].plot(1/y_bet, c=colors[t])
+    for t in range(setup[0]-1):
+        # PLOT BETAS
+        y_bet = betas[t]
+        axes[0].plot(1/y_bet, c=colors[t])
 
-            # PLOT TS_ACCEPTANCE
+        # PLOT TS_ACCEPTANCE
 
-            if False:#adapt_batches:
-                x0 = np.arange(setup[2] + adapt_batches*adapt_nsweeps) * setup[3]
-            else:
-                x0 = np.arange(setup[2]) * setup[3]
-            
-            y_tsw = running(tsw[:, t], window)
-            axes[1].plot(x0, y_tsw, alpha=0.75, color=colors[t])
+        x0 = np.arange(setup[2]) * setup[3]
 
-            # PLOT SWAP MEAN DISTANCE
-            y_smd = running(smd[:, t], window)
-            axes[2].plot(x0, y_smd, alpha=0.75, color=colors[t])
+        y_tsw = running(tsw[:, t], window)
+        axes[1].plot(x0, y_tsw, alpha=0.75, color=colors[t])
 
-            pbar.update(1)
+        # PLOT SWAP MEAN DISTANCE
+        y_smd = running(smd[:, t], window)
+        axes[2].plot(x0, y_smd, alpha=0.75, color=colors[t])
+
+        pbar.update(1)
 
 
-        if True:
-            axes[0].set_ylabel(r"$T$")
-            axes[1].set_ylabel(r"$T_{swap}$")
-            axes[2].set_ylabel(r"$SMD$")
+    axes[0].set_ylabel(r"$T$")
+    axes[1].set_ylabel(r"$T_{swap}$")
+    axes[2].set_ylabel(r"$SMD$")
 
-            axes[2].set_xlabel("N Step")
+    axes[2].set_xlabel("N Step")
 
-            axes[0].set_xscale('log')
-            axes[0].set_yscale('log')
+    axes[0].set_xscale('log')
+    axes[0].set_yscale('log')
 
-        pl.tight_layout()
-        pl.savefig(saveplace+f'/plots/betas/rates.{ptfmt}',
-                                        bbox_inches='tight')
-        pl.close()
-        
-        pbar.close()
+    pl.tight_layout()
+    pl.savefig(saveplace+f'/plots/betas/rates.{ptfmt}',
+                                    bbox_inches='tight')
+    pl.close()
+
+    pbar.close()
 
 
 def plot_beta_density(betas=[], options={}):
@@ -2419,7 +1554,7 @@ def plot_beta_density(betas=[], options={}):
     fig, axes = pl.subplots(figsize=(4, 3))
     with np.errstate(divide='ignore'):
         log_betas = np.log(betas)
-    
+
     y = -1.0 / np.diff(log_betas)
     max_index = np.argmax(y)
     x_position = (betas[max_index] + betas[max_index + 1]) / 2
@@ -2443,406 +1578,62 @@ def plot_beta_density(betas=[], options={}):
     pbar.update(1)
     pbar.close()
 
-#plot_betas(sim.sampler.betas_history, elogl, sim.evidence, options=opts, temps=setup[0])
-
 
 def plot_astrometry1(options={}):
-    pass
+    """Retained compatibility no-op for historical plotting integrations."""
 
 
-def plot_periodogram_new(my_data, options={}):
-    from astropy.timeseries import LombScargle
-    if True:
-        Nfreq = 100000
-        min_per = 0.5
-        max_per = 10000
+def _activity_plot_results(my_data, options):
+    """Adapt the historical prototype frame, or reuse computed diagnostics.
 
-        Npoints = 10
-        Npoints_disp = 5
-    
-    saveplace = options['saveloc']
-    ptfmt = options['format']
-
-    if False:
-        Nfreq = options['Nfreq']
-        min_per = options['min_per']
-        max_per = options['max_per']
-
-        Npoints = options['Npoints']
-        Npoints_disp = options['Npoints_disp']
-
-    work_df = my_data.copy()
-    work_df['Window'] = 1
-
-    YAXIS_ = list(work_df.columns)
-    YAXIS_.remove('BJD')
-    YAXIS_.remove('Flag')
-    labels_ = YAXIS_.copy()
-
-    nplots = len(YAXIS_)
-    fig, axes = pl.subplots(nplots, figsize=(10, 2*nplots), sharex=True)
-    t = work_df['BJD'].values
-
-    for i in range(nplots):
-        if True:
-            yaxis_ = YAXIS_[i]
-            mag = work_df[yaxis_].values
-            
-            periods = np.linspace(min_per, max_per, Nfreq)
-            ang_freqs = 1 / periods
-
-            ls = LombScargle(t, mag, fit_mean=True, center_data=True)  # astropy
-
-            if yaxis_ == 'Window':
-                ls = LombScargle(t, mag, fit_mean=False, center_data=False)  # scipy, astropy
-            power = ls.power(ang_freqs,
-                            method='auto',
-                            #normalization='model',
-                            )
-
-            idx = getExtremePoints(power, 'max')[-Npoints:][::-1]
-            # FAP LINES
-            probabilities = [0.10, 0.01, 0.001]
-            power_rows = 0
-            if yaxis_ != 'Window':
-                fap = ls.false_alarm_level(probabilities, method='baluev')
-
-                relevantpl = idx[(fap[0] >= power[idx])]
-                relevant10 = idx[(fap[1] > power[idx])&(power[idx] > fap[0])]
-                relevant5 = idx[(fap[2] >= power[idx])&(power[idx] >= fap[1])]
-                relevant1 = idx[power[idx] > fap[2]]
-
-                celltext = []
-                cellcolours = []
-
-                counter = 0
-                for relevant in [relevant1, relevant5, relevant10, relevantpl]:
-                    for j in relevant:
-                        if counter < Npoints_disp:
-                            celltext.append([np.round(periods[j], 1), np.round(power[j], 2)])
-                            power_rows += 1
-                            counter += 1
-
-            else:
-                celltext = []
-                counter = 0
-                for j in idx:
-                    if counter < Npoints_disp:
-                        celltext.append([np.round(periods[j], 1), np.round(power[j], 2)])
-                        counter += 1
-                power_rows=5
-            if celltext == []:
-                celltext = [['', '']]
+    A model frame cannot restore raw indicator units, errors, or missing masks.
+    Pass Simulation.activity_diagnostics for provenance-preserving plots.
+    """
+    from .controller.activity import analyze
+    if isinstance(my_data, dict) and 'periodograms' in my_data:
+        return my_data
+    records = []
+    flags = my_data['Flag'].to_numpy() if 'Flag' in my_data else np.ones(len(my_data), int)
+    for instrument in np.unique(flags):
+        frame = my_data.loc[flags == instrument]
+        indices = []
+        for label in frame.columns:
+            if label.startswith('Staract ' + str(int(instrument)) + ' '):
+                values = frame[label].to_numpy()
+                indices.append(dict(id=label, canonical_name='unknown', original_label=label,
+                                    values=values, errors=np.full(len(frame), np.nan),
+                                    available=np.isfinite(values)))
+        records.append(dict(instrument=int(instrument), label=str(instrument),
+                            time=frame['BJD'].to_numpy(), rv=frame['RV'].to_numpy(),
+                            rv_error=frame['eRV'].to_numpy(), indices=indices))
+    result = analyze(records, config=options.get('diagnostics', {}))
+    result['limitations'].append('Prototype dataframe adapter uses already transformed model values; raw indicator units and original missing masks are unavailable.')
+    return result
 
 
-            collabels = ['Period', 'Power']
-            if power_rows:
-                axes[i].set
-                the_table = axes[i].table(cellText=celltext,
-                            #rowLabels=['label1'],
-                            #rowColours=colors,
-                            colLabels=collabels,
-                            colWidths=[0.125, 0.125],
-                            #cellColours=cellcolours,
-                            #loc='right',
-                            bbox = [1, 1-(1+power_rows)/7, 0.25, (1+power_rows)/7], 
-                            fontsize=3)
-
-        if True:
-            axes[i].plot(periods, power,
-                    ls='-', c='k')
-
-            # ADD VSPANS
-            #axes[i].axvspan(2403-218, 2403+266,
-            #                color='C1')
-            #axes[i].axvspan(27.4-3.2, 27.4+3.2,
-            #                color='C4')
-
-            #print(periods[idx][:10])
-
-            if yaxis_ == 'Window':
-                axes[i].scatter(periods[idx],
-                        power[idx],
-                        marker='o',
-                        color='C2',
-                        alpha=0.9,
-                        s=35)           
-            else:
-                axes[i].scatter(periods[relevantpl],
-                        power[relevantpl],
-                        marker='o',
-                        color='gray',
-                        alpha=0.9,
-                        s=35)
-
-                axes[i].scatter(periods[relevant10],
-                        power[relevant10],
-                        marker='o',
-                        color='C0',
-                        alpha=0.9,
-                        s=35)
-
-                axes[i].hlines(fap,
-                        xmin=[0],
-                        xmax=[1],
-                        transform=axes[i].get_yaxis_transform(),
-                        color=['C0', 'C3', 'C2'],
-                        ls=[':', ':', '--'])
+def plot_periodogram_new(my_data, options=None):
+    """Plot computed diagnostics; a dataframe is an explicit legacy adapter."""
+    from .controller.activity import plot_periodograms
+    options = options or {}
+    result = _activity_plot_results(my_data, options)
+    destination = Path(options['saveloc']) / 'plots' if options.get('saveloc') else None
+    figures = plot_periodograms(result, destination)
+    if destination is not None:
+        for figure in figures:
+            pl.close(figure)
+    return result
 
 
-                axes[i].scatter(periods[relevant5],
-                        power[relevant5],
-                        marker='o',
-                        color='C3',
-                        alpha=0.9,
-                        s=35)
-
-                axes[i].scatter(periods[relevant1],
-                        power[relevant1],
-                        marker='o',
-                        color='C2',
-                        alpha=1,
-                        s=35)
-
-
-            # AXES
-            if True:
-                axes[i].set_xscale('log')
-                asd = True if i == (nplots-1) else False
-                axes[i].tick_params(axis="x", which="both",
-                            top=True, labeltop=False,
-                            bottom=True, labelbottom=asd,
-                            direction="in",
-                            labelsize=20
-                            #length=3,
-                            #width=2,
-                            )
-
-                axes[i].tick_params(axis="y", which="both",
-                            top=True, labeltop=False,
-                            bottom=True, labelbottom=False,
-                            direction="in",
-                            labelsize=20
-                            #length=3,
-                            #width=2,
-                            )
-
-                axes[i].tick_params(axis="both", which="major",
-                                    size=8,
-                                    width=1.5)  # default:6; 0.8
-                
-                axes[i].tick_params(axis="both", which="minor",
-                                    size=6,
-                                    width=1.2)  # default:3; 0.4
-
-                axes[i].annotate(f'{labels_[i]}',
-                                xy=(.025, .8),
-                                xycoords='axes fraction',
-                                fontsize=20,
-                                )
-
-                axes[i].set_xlim([min_per, max_per])
-                
-                for spine in axes[i].spines.values():
-                    spine.set_linewidth(3)
-                    spine.set_color('k')
-
-    axes[i].set_xlabel(r'Period (days)', fontsize=22)
-    fig.supylabel('Power', fontsize=22)
-    pl.subplots_adjust(hspace=0.0)
-    #pl.savefig('last_periodogram.pdf', bbox_inches='tight', pad_inches=0.2)
-    pl.savefig(saveplace+f'/plots/periodogram.{ptfmt}',
-               bbox_inches='tight',
-               pad_inches=0.2,
-               )
-#plot_periodogram_new(sim.my_data, options=sim.plot_posteriors)
-
-def plot_correlogram(my_data, options={}):
-    from scipy.stats import pearsonr, spearmanr, kendalltau, linregress
-    if True:
-        plot_scale = 2
-    
-    saveplace = options['saveloc']
-    ptfmt = options['format']
-
-    if False:
-        Nfreq = options['Nfreq']
-        min_per = options['min_per']
-        max_per = options['max_per']
-
-        Npoints = options['Npoints']
-        Npoints_disp = options['Npoints_disp']
-
-    work_df = my_data.copy()
-
-    for ins in np.unique(my_data['Flag']):
-        work_df = my_data[sim.my_data['Flag']==ins].copy()
-        for col in work_df:
-            if np.all(work_df[col]==0):
-                work_df = work_df.drop(columns=col)
-        work_df = work_df.drop(columns=['eRV', 'Flag'])
-
-        columns = list(work_df.columns)    
-        columns.remove('BJD')
-        labels_ = columns.copy()
-        rev = columns[::-1]  # ['D','C','B','A']
-
-        ncols = len(columns)
-        colors = work_df['BJD'].values
-
-        fig, axes = pl.subplots(nrows=ncols, ncols=ncols, figsize=(plot_scale*ncols,
-                                                                plot_scale*ncols))
-        
-        uni=True
-        for i in range(ncols):
-            for j in range(i + 1):
-                if j<=i:
-                    # i corresponds to the "row" (top to bottom)
-                    # j corresponds to the "column" (left to right)
-                    xcol = rev[j]
-                    ycol = rev[i]
-                    ax = axes[i, j]
-                    diag = True if i==j else False
-
-                    y_ = work_df[ycol]
-                    x_ = work_df[xcol]
-                    if diag:
-                        xcol = 'BJD'
-                        x_ = work_df[xcol]
-                        #ax.axhline(y_.mean(),
-                        #           color='k',
-                        #           ls='--')
-                        nbins = 5
-                        brc, brc_tol = 0, 5
-                        while nbins < len(y_):
-                            counts, bins = np.histogram(y_, bins=nbins)
-                            if (counts==0).any():
-                                nbins += 1
-                                brc += 1
-                            else:
-                                nbins += 1
-                                brc = 0
-                            if brc == brc_tol:
-                                nbins -= brc_tol
-                                break
-                        ax.hist(y_,
-                                bins=nbins-1,
-                                #orientation='horizontal',
-                                ec='k',
-                                lw=1)
-                        
-                        #ax.annotate(rf'$\rho = {np.round(r, 2)}$',
-                        #            xy=(1.025, .850),
-                        #            xycoords='axes fraction',
-                        #            )
-
-                    else:
-                        slope, intercept, r, p, stderr = linregress(x_, y_)
-                        ax.axline((x_[0], intercept + slope * x_[0]),
-                                slope=slope, color='k',
-                                label=rf'$\rho$ = {np.round(r, 2)}',)
-
-                        sc = ax.scatter(x_, work_df[ycol],
-                                c=colors, marker='o', cmap='winter',
-                                lw=1, ec='k',
-                                s=20, alpha=1)
-                        if uni:
-                            uni = False
-
-                    if not diag:
-                        ax.legend(fontsize=12, markerscale=0,
-                                framealpha=0,
-                                handlelength=0)
-                    #print(xcol, ycol, i, j)
-                    #ax.xaxis.set_tick_params(which='minor', size=6, width=1.5, direction='in', top='on')
-
-
-                if True:
-                    if True:
-                        ax.xaxis.set_tick_params(which='major', size=8, width=1.5, direction='in',
-                                                        top=True, labeltop=False,
-                                                        bottom=True, labelbottom=False,
-                                                        right=True, labelright=False,
-                                                        left=True, labelleft=False,)        
-
-                        ax.xaxis.set_tick_params(which='minor', size=5, width=1.5, direction='in',
-                                                        top=True, labeltop=False,
-                                                        bottom=True, labelbottom=False,
-                                                        right=True, labelright=False,
-                                                        left=True, labelleft=False,)   
-                        if not diag:
-                            ax.yaxis.set_tick_params(which='major', size=8, width=1.5, direction='in',
-                                                            top=True, labeltop=False,
-                                                            bottom=True, labelbottom=False,
-                                                            right=True, labelright=False,
-                                                            left=True, labelleft=False,) 
-                
-
-                            ax.yaxis.set_tick_params(which='minor', size=5, width=1.5, direction='in',
-                                                            top=True, labeltop=False,
-                                                            bottom=True, labelbottom=False,
-                                                            right=True, labelright=False,
-                                                            left=True, labelleft=False,) 
-                if j==0:
-                    #print(ncols, xcol, ycol, i, j)
-                    if not diag:
-                        ax.yaxis.set_tick_params(which='major', size=8, width=1.5, direction='in',
-                                                top=True, labeltop=False,
-                                                bottom=True, labelbottom=True,
-                                                right=True, labelright=False,
-                                                left=True, labelleft=True,
-                                                labelsize=14)
-                    
-                    ax.set_ylabel(labels_[::-1][i], fontsize=20)
-
-                if i==(ncols-1):
-                    ax.xaxis.set_tick_params(which='major', size=8, width=1.5, direction='in',
-                                            top=True, labeltop=False,
-                                            bottom=True, labelbottom=True,
-                                            right=True, labelright=False,
-                                            left=True, labelleft=False,
-                                            labelsize=14,
-                                            labelrotation=45)
-                    #lab ='BJD' if j==(ncols-1) else labels_[::-1][j]
-                    lab = labels_[::-1][j]
-                    ax.set_xlabel(lab, fontsize=20)
-
-                if diag:
-                    ax.yaxis.set_tick_params(which='major', size=8, width=1.5, direction='in',
-                                            top=True, labeltop=False,
-                                            bottom=True, labelbottom=False,
-                                            right=True, labelright=True,
-                                            left=True, labelleft=False,
-                                            labelsize=14)
-                    
-                    ax.yaxis.tick_right()
-
-                for spine in ax.spines.values():
-                    spine.set_linewidth(3)
-                    spine.set_color('k')
-
-
-        # Hide the empty subplots (those where j > i)
-        for i in range(len(columns)):
-            for j in range(i+1, len(columns)):
-                axes[i, j].set_visible(False)
-
-        cb = pl.colorbar(sc, ax=axes, fraction=0.035, pad=1.5, anchor=(0.3, 0.9),
-                        label='BJD')
-        cb.ax.tick_params(labelsize=14)
-        cb.outline.set_color('k')
-        cb.outline.set_linewidth(2)
-
-        pl.subplots_adjust(hspace=0.0)
-        pl.subplots_adjust(wspace=0.0)
-        fig.subplots_adjust(right=0.85)
-
-        pl.savefig(saveplace+f'/plots/correlogram{ins}.{ptfmt}',
-                bbox_inches='tight',
-                pad_inches=0.2,
-                )
-
-#plot_correlogram(sim.my_data, options=sim.plot_posteriors)
+def plot_correlogram(my_data, options=None):
+    """Plot stored correlation coefficients without recomputing their analysis."""
+    from .controller.activity import plot_correlograms
+    options = options or {}
+    result = _activity_plot_results(my_data, options)
+    destination = Path(options['saveloc']) / 'plots' if options.get('saveloc') else None
+    figure = plot_correlograms(result, destination)
+    if destination is not None:
+        pl.close(figure)
+    return result
 
 
 def activate_paper_mode():
@@ -2860,35 +1651,3 @@ def activate_paper_mode():
 
 
 #
-    
-'''
-opts = {'plot':True,
-        'format':'png',
-        'logger_level':'ERROR',
-        'saveloc':sim.saveplace,
-        'title_fs':24,
-        'xaxis_fs':18,
-        'yaxis_fs':18,
-        'paper_mode':True,
-        }
-
-reddemcee_dict = {'discard':sim.reddemcee_discard,
-                    'thin':sim.reddemcee_thin,
-                    'flat':True}
-ch = sim.sampler.get_func('get_chain', kwargs=reddemcee_dict)
-lk = sim.sampler.get_func('get_blobs', kwargs=reddemcee_dict)
-pt = sim.sampler.get_func('get_log_prob', kwargs=reddemcee_dict)
-
-
-if sim.cherry['cherry']:
-    for t in range(setup[0]):
-        if sim.cherry['median']:
-            mask = pt[t] > np.median(pt[t])
-        elif sim.cherry['diff']:
-            mask = max(pt[t]) - pt[t] <= sim.cherry['diff']
-
-        ch[t] = ch[t][mask]
-        lk[t] = lk[t][mask]
-        pt[t] = pt[t][mask]
-
-'''

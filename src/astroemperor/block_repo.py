@@ -14,15 +14,42 @@ import numpy as np
 
 from . import param_repo as pr
 from .emp_model import Parameter, Parameter_Block
+from .kernel_specs import (kernel_parameter_names, supported_kernel,
+                           default_kernel_bounds)
+from .param_repo import SUBSCRIPT_NUMBERS
 
-subscript_nums = ['', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉']
+subscript_nums = SUBSCRIPT_NUMBERS
 supscript_nums = ['', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹']
+
+
+def _subscript_number(number):
+    return str(number).translate(str.maketrans('0123456789', '₀₁₂₃₄₅₆₇₈₉')) if number else ''
 
 
 def Parameter_add_number(p, number):
     p.name += f' {number}'
-    p.mininame += f'{subscript_nums[number]}'
-    p.texname += rf'_{number}'
+    p.mininame += _subscript_number(number)
+    p.texname += rf'_{{{number}}}' if number >= 10 else rf'_{number}'
+
+
+def _make_parameter(name, number=None):
+    """Build an independent parameter and optionally apply its block number."""
+    parameter = Parameter(pr.make_parameter(getattr(pr, name)))
+    if number:
+        Parameter_add_number(parameter, number)
+    return parameter
+
+
+def _make_parameters(names, number=None):
+    return [_make_parameter(name, number) for name in names]
+
+
+def _block_attributes(attributes):
+    """Supply metadata shared by the template-backed block factories."""
+    return {'is_iterative': False, 'display_on_data_': False,
+            'parameterisation': None, 'moav': 0, 'slice': None,
+            'additional_priors_bool': None, 'dynamics_bool': None,
+            **attributes}
 
 
 def KeplerianBlock(parameterisation, number, use_c):
@@ -41,14 +68,11 @@ def KeplerianBlock(parameterisation, number, use_c):
                  }
 
     if parameterisation == 5:
-        Kep_Block = {'model_script':'akep00.model',
+        Kep_Block = {'model_script':'kep00.model',
                     'math_display_':f'K⋅(cos(ν(t,P,𝜙,e)+𝜔 )+e⋅cos(𝜔 ))|{subscript_nums[number]}',
                     }
 
-    my_params = [Parameter(pr.make_parameter(getattr(pr, par))) for par in param_list]
-    if number:
-        for p in my_params:
-            Parameter_add_number(p, number)
+    my_params = _make_parameters(param_list, number)
 
     Empty_Block = {'name_':f'KeplerianBlock {number}',
                    'type_':'Keplerian',
@@ -60,7 +84,8 @@ def KeplerianBlock(parameterisation, number, use_c):
                    'parameterisation':parameterisation,
                    'number_':number,
                    'write_args':['slice'],
-                   'dependencies':['import kepler']
+                   'dependencies':['import kepler',
+                                   'from astroemperor.support.scalar import keplerian_rv']
                     }
     block_attributes = {**Empty_Block, **Kep_Block}
 
@@ -79,28 +104,17 @@ def KeplerianBlock(parameterisation, number, use_c):
 
 def SinusoidBlock(number):
     param_list = ['dPeriod', 'dAmplitude', 'dPhase']
-    my_params = [Parameter(pr.make_parameter(getattr(pr, par))) for par in param_list]
+    my_params = _make_parameters(param_list, number)
 
-    if number:
-        for p in my_params:
-            Parameter_add_number(p, number)
-
-    block_attributes = {'name_':'SinusoidBlock',
+    block_attributes = _block_attributes({'name_':'SinusoidBlock',
                         'type_':'Sinusoid',
                         'class_':'Model',
-                        'is_iterative':False,
                         'display_on_data_':True,
-                        'parameterisation':None,
                         'number_':number,
-                        
-                        'moav':0,
-                        'slice':None,
-                        'additional_priors_bool':None,
-                        'dynamics_bool':None,
                         'math_display_':'K⋅(cos(𝜔 t + 𝜙)',
                         'model_script':'sinusoid00.model',
                         'write_args':['slice'],
-                        }
+                        })
     return Parameter_Block(my_params, block_attributes)
 
 
@@ -109,32 +123,18 @@ def OffsetBlock(number, marginalize=False):
     if marginalize:
         model_to_use = 'offset01.model'
     else:
-        for i in range(number):
-            my_param = Parameter(pr.make_parameter(getattr(pr, 'dOffset')))
-
-            Parameter_add_number(my_param, i+1)
-
-            my_params.append(my_param)
-
+        my_params = [_make_parameter('dOffset', i + 1) for i in range(number)]
         model_to_use = 'offset00.model'
     
 
-    block_attributes = {'name_':'OffsetBlock',
+    block_attributes = _block_attributes({'name_':'OffsetBlock',
                         'type_':'Offset',
                         'class_':'Data',
-                        'is_iterative':False,
-                        'display_on_data_':False,
-                        'parameterisation':None,
                         'number_':number,
-                        
-                        'moav':0,
-                        'slice':None,
-                        'additional_priors_bool':None,
-                        'dynamics_bool':None,
                         'math_display_':'γ₀|ᵢ',
                         'model_script':model_to_use,
                         'write_args':['number_', 'slice'],
-                        }
+                        })
 
 
     return Parameter_Block(my_params, block_attributes)
@@ -143,7 +143,7 @@ def OffsetBlock(number, marginalize=False):
 def AccelerationBlock(accel, accel_unit='year'):
     my_params = []
     for i in range(accel):
-        accel_param = Parameter(pr.make_parameter(getattr(pr, 'dAcceleration')))
+        accel_param = _make_parameter('dAcceleration')
         if accel > 0:
             accel_param.unit = r'($\frac{m}{s day^%s}$)' % str(i + 1)  # holder
 
@@ -159,53 +159,34 @@ def AccelerationBlock(accel, accel_unit='year'):
     for j in range(accel-1):
         math_display += f' + γ{subscript_nums[2 + j]}'
 
-    block_attributes = {'name_':f'AccelerationBlock 𝓞{accel}',
+    block_attributes = _block_attributes({'name_':f'AccelerationBlock 𝓞{accel}',
                         'type_':'Acceleration',
                         'class_':'Data',
-                        'is_iterative':False,
-                        'display_on_data_':False,
-                        'parameterisation':None,
                         'number_':accel,
 
                         'bnumber_':0,
                         'accel_unit':accel_unit,
-                        'moav':0,
-                        'slice':None,
-                        'additional_priors_bool':None,
-                        'dynamics_bool':None,
                         'model_script':f'acc.model',
                         'write_args':['slice', 'accel_unit'],
                         'math_display_':math_display,
-                        }
+                        })
 
     return Parameter_Block(my_params[::-1], block_attributes)
 
 
 def JitterBlock(number):
-    my_params = []
-    for i in range(number):
-        jitter_param = Parameter(pr.make_parameter(getattr(pr, 'dJitter')))
-        Parameter_add_number(jitter_param, i+1)
-
-        my_params.append(jitter_param)
+    my_params = [_make_parameter('dJitter', i + 1) for i in range(number)]
     
-    block_attributes = {'name_':'JitterBlock',
+    block_attributes = _block_attributes({'name_':'JitterBlock',
                         'type_':'Jitter',
                         'class_':'Data',
-                        'is_iterative':False,
-                        'display_on_data_':False,
-                        'parameterisation':None,
                         'number_':number,
                         
                         'bnumber_':0,
-                        'moav':0,
-                        'slice':None,
-                        'additional_priors_bool':None,
-                        'dynamics_bool':None,
                         'model_script':'jitter00.model',
                         'write_args':['number_', 'slice'],
                         'math_display_':'𝝈ᵢ',
-                        }
+                        })
 
     return Parameter_Block(my_params, block_attributes)
 
@@ -228,24 +209,18 @@ def MOAVBlock(number, moav_args=None):
         MA_time_dict['name'] += f' {i+1} Order {j+1}'
 
         my_params.extend((Parameter(MA_coef_dict), Parameter(MA_time_dict)))
-    block_attributes = {
+    block_attributes = _block_attributes({
         'name_': 'MOAVBlock',
         'type_': 'MOAV',
         'class_': 'Data',
-        'is_iterative': False,
-        'display_on_data_': False,
-        'parameterisation': None,
         'number_': number,
         'bnumber_': 0,
         'moav': order,
         'is_global': is_global,
-        'slice': None,
-        'additional_priors_bool': None,
-        'dynamics_bool': None,
         'write_args': ['number_', 'slice', 'moav'],
         'math_display_': '𝛴ᵢ𝛴ₘ 𝛷ₘ⋅exp((t₍ᵢ₋ₘ₎-tᵢ)/𝜏ₘ)⋅𝜀(t₍ᵢ₋ₘ₎)',
         'model_script': 'moav01.model' if is_global else 'moav00.model',
-    }
+    })
     return Parameter_Block(my_params, block_attributes)  
 
 
@@ -260,23 +235,16 @@ def SAIBlock(number, sa=False):
             my_params.append(Parameter(d0))
 
 
-    block_attributes = {'name_':'StellarActivityBlock',
+    block_attributes = _block_attributes({'name_':'StellarActivityBlock',
                         'type_':'StellarActivity',
                         'class_':'Data',
-                        'is_iterative':False,
-                        'display_on_data_':False,
-                        'parameterisation':None,
                         'number_':number,
                         
                         'bnumber_':0,
-                        'moav':0,
-                        'slice':None,
-                        'additional_priors_bool':None,
-                        'dynamics_bool':None,
                         'model_script':'sai00.model',
                         'write_args':['number_', 'slice'],
                         'math_display_':'𝜁ₘ⋅𝓐ᵢ',
-                        }
+                        })
 
 
     return Parameter_Block(my_params, block_attributes)
@@ -284,79 +252,59 @@ def SAIBlock(number, sa=False):
 
 def MagneticCycleBlock(number):
     param_list = ['dPeriod', 'dAmplitude', 'dAmplitude', 'dPhase', 'dPhase']
-    my_params = [Parameter(pr.make_parameter(getattr(pr, par))) for par in param_list]
+    my_params = _make_parameters(param_list)
 
-    if True:
-        my_params[0].name += f' S1'
-        my_params[0].mininame += f' S₁'
-        my_params[0].texname += rf' S_1'
+    my_params[0].name += f' S1'
+    my_params[0].mininame += f' S₁'
+    my_params[0].texname += rf' S_1'
 
-        my_params[1].name += f' S1'
-        my_params[1].mininame += f' S₁'
-        my_params[1].texname += rf' S_1'
-        my_params[2].name += f' S2'
-        my_params[2].mininame += f' S₂'
-        my_params[2].texname += rf' S_2'
+    my_params[1].name += f' S1'
+    my_params[1].mininame += f' S₁'
+    my_params[1].texname += rf' S_1'
+    my_params[2].name += f' S2'
+    my_params[2].mininame += f' S₂'
+    my_params[2].texname += rf' S_2'
 
-        my_params[3].name += f' S2'
-        my_params[3].mininame += f' S₁'
-        my_params[3].texname += rf' S_1'
-        my_params[4].name += f' S2'
-        my_params[4].mininame += f' S₂'
-        my_params[4].texname += rf' S_2'
+    my_params[3].name += f' S1'
+    my_params[3].mininame += f' S₁'
+    my_params[3].texname += rf' S_1'
+    my_params[4].name += f' S2'
+    my_params[4].mininame += f' S₂'
+    my_params[4].texname += rf' S_2'
 
-        if False:
-            for p in my_params:
-                p.name += f' S{number}'
-                p.mininame += f' S{number}'
-            pass
 
-    block_attributes = {'name_':'MagneticCycleBlock',
+    block_attributes = _block_attributes({'name_':'MagneticCycleBlock',
                         'type_':'MagneticCycle',
                         'class_':'Model',
-                        'is_iterative':False,
                         'display_on_data_':True,
-                        'parameterisation':None,
                         'number_':number,
-                        
-                        'moav':0,
-                        'slice':None,
-                        'additional_priors_bool':None,
-                        'dynamics_bool':None,
                         'math_display_':'K₁⋅(cos(𝜔 ₁t + 𝜙₁) + K₂⋅(cos(2⋅𝜔 ₁t + 𝜙₂)',
                         'model_script':'magneticcycle00.model',
                         'write_args':['slice'],
-                        }
+                        })
     return Parameter_Block(my_params, block_attributes)
 
 
 def SAIPROBlock(number, cornum_pro):
     my_params = []
     param_list = ['dPeriod', 'dAmplitude', 'dPhase', 'dOffset']
-    my_params = [Parameter(pr.make_parameter(getattr(pr, par))) for par in param_list]
+    my_params = _make_parameters(param_list)
     for p in my_params:
         p.name = f'SAI {p.name}'
         p.mininame = f'SAI {p.mininame}'        
         p.name += f' {number}'
         p.mininame += f' {number}'
         
-    block_attributes = {'name_':'StellarActivityPROBlock',
+    block_attributes = _block_attributes({'name_':'StellarActivityPROBlock',
                         'type_':'StellarActivityPRO',
                         'class_':'Data',
-                        'is_iterative':False,
-                        'display_on_data_':False,
-                        'parameterisation':None,
                         'number_':number,
                         
                         'bnumber_':0,
-                        'moav':0,
-                        'slice':None,
-                        'additional_priors_bool':None,
-                        'dynamics_bool':None,
                         'model_script':'saipro00.model',
                         'write_args':['slice'],
                         'math_display_':'',
-                        }
+                        })
 
 
     return Parameter_Block(my_params, block_attributes)
@@ -370,40 +318,14 @@ def CeleriteBlock(nins, my_kernel):
     for current_term, current_params in zip(my_kernel['terms'],
                                             my_kernel['params']):
         
-        if current_term == 'RealTerm':
-            term_params = ['dRealTerm_a',
-                           'dRealTerm_c']
-        elif current_term == 'Matern32Term':
-            term_params = ['dMatern32Term_sigma',
-                           'dMatern32Term_rho']
-        elif current_term == 'RotationTerm':
-            term_params = ['dRotationTerm_period',
-                           'dRotationTerm_sigma',
-                           'dRotationTerm_Q0',
-                           'dRotationTerm_dQ',
-                           'dRotationTerm_f']
-            
-        # TODO: you can simplify all this as it is done in SHO Term
-        elif current_term == 'SHOTerm':
-            term_params = []
-            for param in current_params:
-                term_params.append(f'd{current_term}_{param}')
-
-        elif current_term == 'GonzRotationTerm':
-            term_params = ['dGonzRotationTerm_rho',
-                           'dGonzRotationTerm_tau',
-                           'dGonzRotationTerm_A1',
-                           'dGonzRotationTerm_A2']
-
-
+        if supported_kernel(current_term):
+            term_params = [f'd{current_term}_{name}'
+                           for name in kernel_parameter_names(current_term, current_params)]
         else:
             print(f'ERROR: Current kernel {current_term} not identified. -RT')
             term_params = []
 
-        my_params.extend(
-            Parameter(pr.make_parameter(getattr(pr, param)))
-            for param in term_params
-        )
+        my_params.extend(_make_parameters(term_params))
 
     if nterms > 1:
         nterms_counter = 1
@@ -414,24 +336,17 @@ def CeleriteBlock(nins, my_kernel):
                 params_counter += 1
             nterms_counter += 1
 
-    block_attributes = {'name_':'CeleriteBlock',
+    block_attributes = _block_attributes({'name_':'CeleriteBlock',
                         'type_':'Celerite2',
                         'class_':'Model',
-                        'is_iterative':False,
-                        'display_on_data_':False,
-                        'parameterisation':None,
                         'number_':nins,
                         
                         'bnumber_':0,
-                        'moav':0,
-                        'slice':None,
-                        'additional_priors_bool':None,
-                        'dynamics_bool':None,
                         'model_script':'real_term00.model',
                         'math_display_':'',
                         'dependencies':['import celerite2',
                                         'import celerite2.terms as cterms']
-                        }
+                        })
 
     return Parameter_Block(my_params, block_attributes)
 
@@ -452,11 +367,7 @@ def AstrometryKeplerianBlock(parameterisation, number, use_c):
         setattr(init_Block, change, Empty_Block[change])
 
     param_list = ['dInclination', 'dOmega']
-    my_params = [Parameter(pr.make_parameter(getattr(pr, par))) for par in param_list]
-
-    if number:
-        for p in my_params:
-            Parameter_add_number(p, number)
+    my_params = _make_parameters(param_list, number)
     
     init_Block.list_ = np.append(init_Block.list_, my_params)
 
@@ -467,59 +378,153 @@ def AstrometryOffsetBlock(number):
     param_list = ['dOffset_ra', 'dOffset_de', 'dOffset_plx',
                   'dOffset_pm_ra', 'dOffset_pm_de']
 
-    my_params = [Parameter(pr.make_parameter(getattr(pr, par))) for par in param_list]
+    my_params = _make_parameters(param_list)
     
-    block_attributes = {'name_':'AstrometryOffsetBlock',
+    block_attributes = _block_attributes({'name_':'AstrometryOffsetBlock',
                         'type_':'AstrometryOffset',
                         'class_':'Data',
-                        'is_iterative':False,
-                        'display_on_data_':False,
-                        'parameterisation':None,
                         'number_':number,
                         
                         'bnumber_':0,
-                        'moav':0,
-                        'slice':None,
-                        'additional_priors_bool':None,
-                        'dynamics_bool':None,
                         'model_script':'am_offset00.model',
                         'write_args':['slice'],
                         'math_display_':'γ₀|ᵢ',  # put proper utf8
-                        }
+                        })
 
     return Parameter_Block(my_params, block_attributes)
 
 
-def AstrometryJitterBlock(number):
-    param_list = ['dJitterH', 'dJitterG']
+def AstrometryJitterBlock(number=None, sources=None):
+    """Create error parameters only for the selected AM likelihood streams."""
+    supported = ('HIPP2', 'CATALOGUES', 'GDR4')
+    if sources is None:
+        # Preserve the historical two-parameter factory call.
+        number = 2 if number is None else number
+        if not isinstance(number, (int, np.integer)) or not 0 < number <= 3:
+            raise ValueError('AstrometryJitterBlock number must be between one and three')
+        sources = supported[:number]
+    else:
+        sources = tuple(sources)
+        if not sources or len(set(sources)) != len(sources) or set(sources) - set(supported):
+            raise ValueError('Unknown or duplicate astrometry jitter sources')
+        sources = tuple(source for source in supported if source in sources)
+    definitions = dict(HIPP2='dJitterH', CATALOGUES='dJitterGs', GDR4='dJitterG')
+    param_list = [definitions[source] for source in sources]
 
-    my_params = [Parameter(pr.make_parameter(getattr(pr, par))) for par in param_list]
+    my_params = _make_parameters(param_list)
+    for source, parameter in zip(sources, my_params):
+        parameter.noise_kind = 'error_scale' if source == 'CATALOGUES' else 'jitter'
+        parameter.noise_mission = 'hipparcos' if source == 'HIPP2' else 'gaia'
     
-    block_attributes = {'name_':'AstrometryJitterBlock',
+    block_attributes = _block_attributes({'name_':'AstrometryJitterBlock',
                         'type_':'AstrometryJitter',
                         'class_':'Data',
-                        'is_iterative':False,
-                        'display_on_data_':False,
-                        'parameterisation':None,
-                        'number_':number,
+                        'number_':len(sources),
+                        'jitter_sources':sources,
+                        'jitter_index':{source: index for index, source in enumerate(sources)},
                         
                         'bnumber_':0,
-                        'moav':0,
-                        'slice':None,
-                        'additional_priors_bool':None,
-                        'dynamics_bool':None,
                         'model_script':'am_jitter00.model',
                         'write_args':['slice'],
                         'dependencies':['from numpy.linalg import inv, slogdet'],
                         'math_display_':'',
-                        }
+                        })
 
     return Parameter_Block(my_params, block_attributes)
 
 
+def JointAstrometryParameters(reference, datasets, noise):
+    """Create the shared astrometric state and per-mission noise parameters."""
+    if not isinstance(noise, dict) or set(noise) - {'gaia', 'hipparcos'}:
+        raise ValueError('astrometric_noise must map Gaia and/or Hipparcos options')
+    offset = AstrometryOffsetBlock(5)
+    parallax = float(reference['parallax'])
+    bounds = [(-1000., 1000.), (-1000., 1000.),
+              (parallax - max(1000., 10 * parallax), np.nextafter(parallax, -np.inf)),
+              (-100., 100.), (-100., 100.)]
+    for parameter, limits in zip(offset, bounds):
+        parameter.limits = list(limits)
+    offset[3].unit = offset[4].unit = 'mas/yr'
+
+    velocity = float(reference['radial_velocity'])
+    velocity_parameter = {'name': 'Systemic Radial Velocity', 'mininame': 'γ',
+                          'texname': r'v_{\rm sys}', 'unit': 'km/s'}
+    if reference.get('radial_velocity_error') is None:
+        velocity_parameter['fixed'] = velocity
+    else:
+        error = float(reference['radial_velocity_error'])
+        if not np.isfinite(error) or error <= 0:
+            raise ValueError('radial_velocity_error must be positive and finite in km/s')
+        velocity_parameter.update(prior='Normal', prargs=[velocity, error],
+                                  limits=[velocity - 8 * error, velocity + 8 * error])
+
+    parameters = [_joint_parameter(**velocity_parameter)]
+    for dataset in datasets:
+        gaia = dataset == 'Gaia DR4'
+        mission = 'Gaia DR4' if gaia else 'Hipparcos'
+        settings = noise.get('gaia' if gaia else 'hipparcos', {})
+        if not isinstance(settings, dict) or set(settings) - {
+                'fit_jitter', 'jitter', 'jitter_prior', 'fit_error_scale',
+                'error_scale', 'error_scale_prior'}:
+            raise ValueError(f'Invalid astrometric noise options for {mission}')
+        for key, parameter_definition, default_fit, default_value, default_prior in (
+                ('jitter', pr.dJitterG if gaia else pr.dJitterH, True, 0.0,
+                 {'prior': 'Uniform', 'limits': [0.0, 5.0 if gaia else 20.0]}),
+                ('error_scale', pr.dJitterGs if gaia else pr.dJitterHs, False, 1.0,
+                 {'prior': 'LogUniform', 'limits': [0.2, 5.0]})):
+            fit = settings.get('fit_' + key, default_fit)
+            if not isinstance(fit, (bool, np.bool_)):
+                raise ValueError(f'fit_{key} for {mission} must be a boolean')
+            definition = settings.get(key + '_prior', default_prior)
+            if not isinstance(definition, dict) or set(definition) - {'prior', 'limits', 'prargs'}:
+                raise ValueError(f'{key}_prior for {mission} must define an EMPEROR prior')
+            definition = {**default_prior, **definition}
+            parameter = _joint_parameter(
+                **parameter_definition, noise_kind=key,
+                noise_mission='gaia' if gaia else 'hipparcos',
+                fixed=None if fit else float(settings.get(key, default_value)), **definition)
+            validate_joint_noise_parameter(parameter)
+            parameters.append(parameter)
+    attributes = dict(name_='Joint Astrometry', type_='JointAstrometry', class_='Data',
+                      parameterisation=None, display_on_data_=False, is_iterative=False,
+                      math_display_='Shared space motion and mission measurement covariance')
+    return offset, Parameter_Block(parameters, attributes)
+
+
+def _joint_parameter(**definition):
+    return Parameter(pr.make_parameter({'is_circular': False, 'is_hou': False, **definition}))
+
+
+def validate_joint_noise_parameter(parameter):
+    name = parameter.name
+    kind = getattr(parameter, 'noise_kind', None)
+    if kind not in ('jitter', 'error_scale'):
+        return
+    strictly_positive = kind == 'error_scale'
+    if parameter.fixed is not None:
+        value = float(parameter.fixed)
+        if not np.isfinite(value) or value < 0 or (strictly_positive and value == 0):
+            raise ValueError(f'Invalid fixed value for {name}')
+        parameter.fixed = value
+        return
+    if parameter.prior not in ('Uniform', 'Normal', 'LogUniform'):
+        raise ValueError(f'Use Uniform, Normal or LogUniform for {name}')
+    limits = np.asarray(parameter.limits, dtype=float)
+    if (limits.shape != (2,) or not np.isfinite(limits).all() or not 0 <= limits[0] < limits[1]
+            or (strictly_positive or parameter.prior == 'LogUniform') and limits[0] == 0):
+        raise ValueError(f'Invalid {name} limits. Scale and LogUniform limits must be positive')
+    parameter.limits = limits.tolist()
+    if parameter.prior == 'Normal':
+        args = np.asarray(parameter.prargs, dtype=float)
+        if args.shape not in ((2,), (3,)) or not np.isfinite(args[:2]).all() or args[1] <= 0:
+            raise ValueError(f'{name} Normal prior requires a finite mean and positive sigma')
+        parameter.prargs = args[:2].tolist()
+
+
 class SmartSetter(object):
-    def __init__(self, data):
+    def __init__(self, data, data_AM=None):
         self.data = data
+        self.data_AM = data_AM
         self.uni = 'Uniform'
         self.norm = 'Normal'
         self.unit_limiter = [0, 1]
@@ -530,16 +535,45 @@ class SmartSetter(object):
         # TODO set GP
 
     def set_Keplerian(self, b, *args, **kwargs):
-        sig_limiter = self.data['RV'].std(ddof=0)
-        per_limiter = self.data['BJD'].max() - self.data['BJD'].min()
-
-        amp_limiter = sig_limiter * np.sqrt(4)
+        period_min, amplitude_min = 1.5, 1e-6
+        if self.data is not None and len(self.data):
+            per_limiter, amp_limiter = self._rv_orbit_limits()
+        else:
+            limits = kwargs.get('orbital_limits') or {}
+            period_limits = limits.get('period')
+            amplitude_limits = limits.get('amplitude')
+            if amplitude_limits is None:
+                parameter_name = 'Amplitude ' + str(b.number_)
+                for name, attribute, value in kwargs.get('conditions', ()):
+                    if name == parameter_name and attribute == 'limits':
+                        amplitude_limits = value
+            if amplitude_limits is None:
+                raise ValueError('AM-only orbital fits require amplitude limits in m/s; '
+                                 'set astrometry_orbit_limits["amplitude"] or an Amplitude limits condition')
+            if period_limits is None:
+                am = self.data_AM or {}
+                times = [source['data']['BJD'].values for source in am.get('iad_sources', {}).values()]
+                if am.get('catalog_sources'):
+                    times.append(am['df_gost']['BJD'].values)
+                if not times:
+                    raise ValueError('No astrometric epochs available to set orbital period limits')
+                epochs = np.concatenate(times)
+                period_limits = (period_min, max(float(np.ptp(epochs)), 2 * period_min))
+            try:
+                period_min, per_limiter = map(float, period_limits)
+                amplitude_min, amp_limiter = map(float, amplitude_limits)
+            except (TypeError, ValueError) as exc:
+                raise ValueError('AM-only period/amplitude limits must each contain two numeric bounds') from exc
+            if not (np.isfinite([period_min, per_limiter, amplitude_min, amp_limiter]).all()
+                    and 0 < period_min < per_limiter and 0 <= amplitude_min < amp_limiter):
+                raise ValueError('AM-only period/amplitude limits must be finite, increasing bounds '
+                                 'with positive periods and nonnegative amplitudes')
 
         ecc_limits, ecc_prargs = kwargs['prargs']
 
-        if b.parameterisation == 0:
-            lims = [[1.5, per_limiter],
-                    [1e-6, amp_limiter],
+        if b.parameterisation in (0, 5):
+            lims = [[period_min, per_limiter],
+                    [amplitude_min, amp_limiter],
                     self.angular_limiter,
                     ecc_limits,
                     self.angular_limiter]
@@ -555,8 +589,8 @@ class SmartSetter(object):
                 #    self.true_incs_add_additional(b)
 
         if b.parameterisation == 1:
-            lims = [[1.5, per_limiter],
-                    [1e-6, amp_limiter],
+            lims = [[period_min, per_limiter],
+                    [amplitude_min, amp_limiter],
                     self.angular_limiter,
                     [-1, 1],
                     [-1, 1]]
@@ -567,7 +601,7 @@ class SmartSetter(object):
 
         if b.parameterisation == 2:
             kamp = np.sqrt(amp_limiter/2)
-            lims = [[np.log(1.5), np.log(per_limiter)],
+            lims = [[np.log(period_min), np.log(per_limiter)],
                     [-kamp, kamp],
                     [-kamp, kamp],
                     [-1, 1],
@@ -578,8 +612,8 @@ class SmartSetter(object):
             self.ecc_w_add_additional(b)
 
         if b.parameterisation == 3:
-            lims = [[1.5, per_limiter],
-                    [1e-6, amp_limiter],
+            lims = [[period_min, per_limiter],
+                    [amplitude_min, amp_limiter],
                     [-1000, 1000],
                     ecc_limits,
                     self.angular_limiter]
@@ -588,8 +622,8 @@ class SmartSetter(object):
             prargs = [None, None, None, ecc_prargs, None]
 
         if b.parameterisation == 4:
-            lims = [[1.5, per_limiter],
-                    [1e-6, amp_limiter],
+            lims = [[period_min, per_limiter],
+                    [amplitude_min, amp_limiter],
                     [-1000, 1000],
                     [-1, 1],
                     [-1, 1]]
@@ -599,8 +633,8 @@ class SmartSetter(object):
             self.ecc_w_add_additional(b)
 
         if b.parameterisation == 6:
-            lims = [[np.log(1.5), np.log(per_limiter)],
-                    [1e-6, amp_limiter],
+            lims = [[np.log(period_min), np.log(per_limiter)],
+                    [amplitude_min, amp_limiter],
                     self.angular_limiter,
                     ecc_limits,
                     self.angular_limiter]
@@ -610,8 +644,8 @@ class SmartSetter(object):
             self.per_add_additional(b, per_limiter=per_limiter)
 
         if b.parameterisation == 7:
-            lims = [[np.log(1.5), np.log(per_limiter)],
-                    [1e-6, amp_limiter],
+            lims = [[np.log(period_min), np.log(per_limiter)],
+                    [amplitude_min, amp_limiter],
                     self.angular_limiter,
                     [-1, 1],
                     [-1, 1]]
@@ -645,76 +679,55 @@ class SmartSetter(object):
         return lims, priors, prargs
 
 
+    def _add_derived_parameter(self, block, name, *, has_prior, has_posterior,
+                               limits, **attributes):
+        parameter = _make_parameter(name, block.number_)
+        parameter.has_prior = has_prior
+        parameter.has_posterior = has_posterior
+        parameter.limits = list(limits)
+        for key, value in attributes.items():
+            setattr(parameter, key, value)
+        parameter.display_name = parameter.mininame
+        block.add_additional_parameters(parameter)
+        return parameter
+
     def true_incs_add_additional(self, b):
-        param_list = ['dInc1', 'dInc2']
-        my_params = [Parameter(pr.make_parameter(getattr(pr, par))) for par in param_list]
-        for additional_parameter in my_params:
-            additional_parameter.has_prior = True
-            additional_parameter.has_posterior = False
-            additional_parameter.limits = [0, np.pi]
-            if b.number_:
-                Parameter_add_number(additional_parameter, b.number_)
-
-
-            additional_parameter.display_name = additional_parameter.mininame
-            b.add_additional_parameters(additional_parameter)
-
+        for name in ('dInc1', 'dInc2'):
+            self._add_derived_parameter(b, name, has_prior=True,
+                                        has_posterior=False, limits=[0, np.pi])
 
     def sma_minmass_add_additional(self, b):
-        param_list = ['dSMA', 'dMinM']
-        my_params = [Parameter(pr.make_parameter(getattr(pr, par))) for par in param_list]
-
-        
-        for additional_parameter in my_params:
-            additional_parameter.has_prior = False
-            additional_parameter.has_posterior = True
-            additional_parameter.limits = [1e-5, 1000]
-            if b.number_:
-                Parameter_add_number(additional_parameter, b.number_)
-
-            additional_parameter.display_name = additional_parameter.mininame
-            b.add_additional_parameters(additional_parameter)
+        for name in ('dSMA', 'dMinM'):
+            self._add_derived_parameter(b, name, has_prior=False,
+                                        has_posterior=True, limits=[1e-5, 1000])
 
     def ecc_w_add_additional(self, b, prargs=None):
-        param_list = ['dEccentricity', 'dLongitude']
-        my_params = [Parameter(pr.make_parameter(getattr(pr, par))) for par in param_list]
-        
-        my_params[0].has_prior = True
-        my_params[0].limits = [0, 1]
-        if prargs is not None:
-            my_params[0].prior = self.norm
-            my_params[0].prargs = prargs
-
-
-        my_params[1].has_prior = False
-        my_params[1].limits = self.angular_limiter 
-
-
-        for additional_parameter in my_params:
-            additional_parameter.has_posterior = True
-            if b.number_:
-                Parameter_add_number(additional_parameter, b.number_)
-            additional_parameter.display_name = additional_parameter.mininame
-            b.add_additional_parameters(additional_parameter)
+        prior_arguments = {} if prargs is None else {'prior': self.norm, 'prargs': prargs}
+        self._add_derived_parameter(b, 'dEccentricity', has_prior=True,
+                                    has_posterior=True, limits=[0, 1], **prior_arguments)
+        self._add_derived_parameter(b, 'dLongitude', has_prior=False,
+                                    has_posterior=True, limits=self.angular_limiter)
 
     def per_add_additional(self, b, per_limiter=None):
-        my_params = Parameter(pr.make_parameter(getattr(pr, 'dPeriod')))
-        my_params.has_prior = False
-        my_params.limits = [0, per_limiter]
-        my_params.has_posterior = True
+        # Preserve the existing unnumbered-block behavior.
         if b.number_:
-            Parameter_add_number(my_params, b.number_)
+            self._add_derived_parameter(b, 'dPeriod', has_prior=False,
+                                        has_posterior=True, limits=[0, per_limiter])
 
-            my_params.display_name = my_params.mininame
-            b.add_additional_parameters(my_params)
+    def _rv_orbit_limits(self):
+        """Return the observed time baseline and common amplitude upper bound."""
+        baseline = self.data['BJD'].max() - self.data['BJD'].min()
+        amplitude = self.data['RV'].std(ddof=0) * np.sqrt(4)
+        return baseline, amplitude
 
-
+    def _instrument_rv_maximum(self, instrument):
+        mask = self.data['Flag'] == instrument
+        return self.data[mask]['RV'].abs().max()
 
     def set_Offset(self, b, *args, **kwargs):
         lims, priors, prargs = [], [], []
         for nin in range(b.number_):
-            mask = self.data['Flag'] == (nin + 1)
-            jit_limiter = self.data[mask]['RV'].abs().max()
+            jit_limiter = self._instrument_rv_maximum(nin + 1)
             lims.append([-jit_limiter, jit_limiter])
             priors.append(self.uni)
             prargs.append(None)
@@ -727,8 +740,7 @@ class SmartSetter(object):
         
         jit_limits, jit_prargs = args
         for nin in range(b.number_):
-            mask = self.data['Flag'] == (nin + 1)
-            jit_limiter = self.data[mask]['RV'].abs().max()
+            jit_limiter = self._instrument_rv_maximum(nin + 1)
             
             lims.append([1e-5, jit_limiter])
             priors.append(self.norm)
@@ -782,15 +794,8 @@ class SmartSetter(object):
             current_params = d['params'][i]
             for param in current_params:
                 if current_params[param] == None:
-                    if current_term in ['RealTerm',
-                                        'SHOTerm',
-                                        'Matern32Term',
-                                        'RotationTerm',
-                                        'GonzRotationTerm',]:
-                        if param == 'f':
-                            lims.append([1e-5, 1])
-                        else:
-                            lims.append([1e-5, 5])
+                    if supported_kernel(current_term):
+                        lims.append(default_kernel_bounds(param))
                         priors.append('Uniform')
                     else:
                         print(f'Unidentified kernel term {current_term} !')
@@ -821,9 +826,7 @@ class SmartSetter(object):
 
 
     def set_Sinusoid(self, b, *args, **kwargs):
-        sig_limiter = self.data['RV'].std(ddof=0)
-        amp_limiter = sig_limiter * np.sqrt(4)
-        per_limiter = self.data['BJD'].max() - self.data['BJD'].min()
+        per_limiter, amp_limiter = self._rv_orbit_limits()
         lims = [[1.5, per_limiter],
                 [1e-6, amp_limiter],
                 self.angular_limiter,
@@ -835,9 +838,7 @@ class SmartSetter(object):
 
 
     def set_MagneticCycle(self, b, *args, **kwargs):
-        sig_limiter = self.data['RV'].std(ddof=0)
-        amp_limiter = sig_limiter * np.sqrt(4)
-        per_limiter = self.data['BJD'].max() - self.data['BJD'].min()
+        per_limiter, amp_limiter = self._rv_orbit_limits()
         lims = [[1.5, per_limiter],
                 [1e-6, amp_limiter],
                 [1e-6, amp_limiter],
@@ -851,9 +852,10 @@ class SmartSetter(object):
 
 
     def set_AstrometryJitter(self, b, *args, **kwargs):
-        lims = [[0, 20], [0, 10]]  # hip, gaia
-        priors = ['Uniform', 'Uniform']
-        prargs = [[], []]
+        bounds = {'HIPP2': [0, 20], 'CATALOGUES': [1e-6, 10], 'GDR4': [0, 20]}
+        lims = [list(bounds[source]) for source in b.jitter_sources]
+        priors = ['Uniform'] * len(lims)
+        prargs = [[] for _ in lims]
 
         return lims, priors, prargs
 
@@ -866,12 +868,6 @@ class SmartSetter(object):
         prargs = [[], [], [], [], []]
 
         return lims, priors, prargs
-
-
-    def add_constant(self, lims, priors, prargs):
-        for i, pr in enumerate(priors):
-            if pr == 'Uniform':
-                low, high = lims[i]
 
 
     def __call__(self, block, *args, **kwargs):

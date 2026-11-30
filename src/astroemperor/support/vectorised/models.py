@@ -3,6 +3,8 @@
 import kepler
 import numpy as np
 
+from ...param_repo import ParameterLayout
+
 
 def keplerian(parameters, times, parameterisation):
     """All eight RV parameterisations, including astrometric RV companions."""
@@ -49,10 +51,11 @@ class RVModel:
         self.errors = np.asarray(errors)
         self.flags = np.asarray(flags)
         self.blocks = blocks
-        self.fixed = np.asarray(fixed, dtype=object)
-        self.free = self.fixed == None
-        self.nfree = int(np.sum(self.free))
-        self.fixed_values = self.fixed[~self.free].astype(float)
+        self.layout = ParameterLayout(fixed)
+        self.fixed = self.layout.fixed
+        self.free = self.layout.free_mask
+        self.nfree = self.layout.nfree
+        self.fixed_values = self.layout.fixed_values
         self.error_variance = self.errors**2
         self.masks = {flag: self.flags == flag for flag in np.unique(self.flags)}
         self.activity = np.asarray(activity)
@@ -64,13 +67,7 @@ class RVModel:
         theta = np.asarray(theta, dtype=float)
         if theta.ndim != 2:
             raise ValueError('RVModel expects (npoints, ndim) parameters')
-        if theta.shape[1] == self.nfree and self.nfree != len(self.fixed):
-            full = np.empty((len(theta), len(self.fixed)))
-            full[:, self.free] = theta
-            full[:, ~self.free] = self.fixed_values
-            theta = full
-        elif theta.shape[1] != len(self.fixed):
-            raise ValueError('Incorrect number of RV model parameters')
+        theta = self.layout.expand(theta)
         shape = (len(theta), len(self.times))
         prediction = np.zeros(shape)
         if self.barycentric is not None:

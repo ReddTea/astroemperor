@@ -7,23 +7,21 @@ are looped over; observations and sampler points use NumPy broadcasting.
 import kepler
 import numpy as np
 
-
-MAS_PER_DEG = np.longdouble(3.6e6)
-LOG_2PI = np.log(2 * np.pi)
+from ...astrometry.astrometry_geometry import tangent_plane
+from ...param_repo import ParameterLayout
+from ...globals import (
+    DAYS_PER_YEAR, LEGACY_AUYR_KMS, LEGACY_MAS_PER_RAD, LEGACY_PC_TO_AU,
+    LOG_2PI, MAS_PER_DEG_LONG as MAS_PER_DEG, PC_PER_KPC,
+)
 
 
 def expand(theta, fixed):
     """Restore fixed parameters along the last axis of a free-vector batch."""
     theta = np.asarray(theta, dtype=float)
-    free = fixed == None
-    if theta.ndim != 2 or theta.shape[1] != np.sum(free):
+    layout = fixed if isinstance(fixed, ParameterLayout) else ParameterLayout(fixed)
+    if theta.ndim != 2 or theta.shape[1] != layout.nfree:
         raise ValueError('Expected a batch with one column per free parameter')
-    if free.all():
-        return theta
-    full = np.empty((len(theta), len(fixed)))
-    full[:, free] = theta
-    full[:, ~free] = fixed[~free].astype(float)
-    return full
+    return layout.expand(theta, allow_full=False)
 
 
 def propagate(state, epochs, reference_epoch):
@@ -32,12 +30,12 @@ def propagate(state, epochs, reference_epoch):
     ra, dec = np.deg2rad(ra), np.deg2rad(dec)
     cosra, sinra, cosdec, sindec = np.cos(ra), np.sin(ra), np.cos(dec), np.sin(dec)
     distance = 1 / parallax
-    x, y, z = cosdec * cosra * distance * 1000., cosdec * sinra * distance * 1000., sindec * distance * 1000.
-    vra, vdec, vr = pmra * distance, pmdec * distance, rv / 4.74047
+    x, y, z = cosdec * cosra * distance * PC_PER_KPC, cosdec * sinra * distance * PC_PER_KPC, sindec * distance * PC_PER_KPC
+    vra, vdec, vr = pmra * distance, pmdec * distance, rv / LEGACY_AUYR_KMS
     vx = vr * cosdec * cosra - vdec * sindec * cosra - vra * sinra
     vy = vr * cosdec * sinra - vdec * sindec * sinra + vra * cosra
     vz = vr * sindec + vdec * cosdec
-    elapsed = (np.asarray(epochs) - reference_epoch) / (365.25 * 206265)
+    elapsed = (np.asarray(epochs) - reference_epoch) / (DAYS_PER_YEAR * LEGACY_PC_TO_AU)
     x1, y1, z1 = (position[:, None] + velocity[:, None] * elapsed
                    for position, velocity in ((x, vx), (y, vy), (z, vz)))
     dec1 = np.arctan2(z1, np.sqrt(x1**2 + y1**2))
@@ -50,7 +48,7 @@ def propagate(state, epochs, reference_epoch):
     velocity = np.einsum('ntij,nj->nti', np.matmul(roty, rotz), np.column_stack((vx, vy, vz)))
     return np.stack((np.rad2deg(ra1), np.rad2deg(dec1), 1 / distance1,
                      velocity[:, :, 1] / distance1, velocity[:, :, 2] / distance1,
-                     velocity[:, :, 0] * 4.74047), axis=2)
+                     velocity[:, :, 0] * LEGACY_AUYR_KMS), axis=2)
 
 
 class AstrometryModel:
@@ -58,9 +56,11 @@ class AstrometryModel:
     def __init__(self, runtime):
         self.scalar = runtime['loglike_AM']
         self.fixed = np.asarray(runtime['mod_fixed_'], dtype=object)
+        self.parameter_layout = ParameterLayout(self.fixed)
         self.offset_slice = runtime['AM_OFFSET_SLICE']
         self.orbit_slices = runtime['AM_KEPLER_SLICES']
         self.jitter_indices = runtime['AM_JITTER_INDICES']
+        self.scalar_indices = runtime.get('AM_SCALAR_INDICES', self.jitter_indices)
         self.reference = runtime['AM_catalogs_obs_ref']
         self.reference_epoch = runtime['AM_ref_epoch_']
         self.times = runtime['AM_ORBIT_ELAPSED']
@@ -104,13 +104,13 @@ class AstrometryModel:
             c, h = so * sin_i, co * sin_i
             x, y = np.cos(anomaly) - ecc, root * np.sin(anomaly)
             vx, vy = -np.sin(true_anomaly), np.cos(true_anomaly) + ecc
-            alpha0 = amplitude / sin_i / 1000. / 4.74047
-            beta0 = period / 365.25 * (amplitude / 1000. / 4.74047) * root / (2 * np.pi) / sin_i
+            alpha0 = amplitude / sin_i / PC_PER_KPC / LEGACY_AUYR_KMS
+            beta0 = period / DAYS_PER_YEAR * (amplitude / PC_PER_KPC / LEGACY_AUYR_KMS) * root / (2 * np.pi) / sin_i
             alpha, beta = alpha0 * parallax[:, None], beta0 * parallax[:, None]
             prediction += np.stack((beta * (b * x + g * y), beta * (a * x + f * y),
-                                     -beta * (c * x + h * y) * parallax[:, None] / 206265e3,
+                                     -beta * (c * x + h * y) * parallax[:, None] / LEGACY_MAS_PER_RAD,
                                      alpha * (b * vx + g * vy), alpha * (a * vx + f * vy),
-                                     alpha0 * (c * vx + h * vy) * 4.74047), axis=1)
+                                     alpha0 * (c * vx + h * vy) * LEGACY_AUYR_KMS), axis=1)
         return prediction
 
     def predict_iad(self, source, orbit, state):
@@ -118,12 +118,8 @@ class AstrometryModel:
         epoch = orbit[:, :, source['slice']]
         if source['observation_kind'] == 'along_scan_position':
             bary = propagate(state, data['BJD'], self.reference_epoch)
-            ra, dec = np.deg2rad(bary[:, :, 0]), np.deg2rad(bary[:, :, 1])
-            ra0, dec0 = np.deg2rad([source['tangent_reference'][key] for key in ('ra', 'dec')])
-            difference = ra - ra0
-            denominator = np.sin(dec0) * np.sin(dec) + np.cos(dec0) * np.cos(dec) * np.cos(difference)
-            east = np.cos(dec) * np.sin(difference) / denominator * (180 / np.pi) * MAS_PER_DEG
-            north = (np.cos(dec0) * np.sin(dec) - np.sin(dec0) * np.cos(dec) * np.cos(difference)) / denominator * (180 / np.pi) * MAS_PER_DEG
+            origin = source['tangent_reference']
+            east, north = tangent_plane(bary[:, :, 0], bary[:, :, 1], origin['ra'], origin['dec'])
             return (data['CPSI'] * (east + epoch[:, 0])
                     + data['SPSI'] * (north + epoch[:, 1])
                     + data['PARF'] * (bary[:, :, 2] + epoch[:, 2]))
@@ -140,8 +136,8 @@ class AstrometryModel:
     def predict_gost(self, orbit, state):
         bary = propagate(state, self.catalogue_times, self.reference_epoch)[:, self.fit_index]
         elapsed = self.gost_times - self.reference_epoch
-        dec = np.deg2rad(bary[:, 1, None]) + bary[:, 4, None] * elapsed / 365.25 / 206265e3
-        ra = np.deg2rad(bary[:, 0, None]) + bary[:, 3, None] * elapsed / 365.25 / np.cos(dec) / 206265e3
+        dec = np.deg2rad(bary[:, 1, None]) + bary[:, 4, None] * elapsed / DAYS_PER_YEAR / LEGACY_MAS_PER_RAD
+        ra = np.deg2rad(bary[:, 0, None]) + bary[:, 3, None] * elapsed / DAYS_PER_YEAR / np.cos(dec) / LEGACY_MAS_PER_RAD
         epoch = orbit[:, :, self.gost_slice]
         dec = np.rad2deg(dec) + epoch[:, 1].astype(np.longdouble) / MAS_PER_DEG
         east = ((np.rad2deg(ra) - self.projection_reference['ra']) * np.cos(np.deg2rad(dec))
@@ -151,7 +147,7 @@ class AstrometryModel:
                 + self.gost_parallax * (bary[:, 2, None] + epoch[:, 2]))
 
     def components(self, theta):
-        theta = expand(theta, self.fixed)
+        theta = expand(theta, self.parameter_layout)
         state = self.state(theta)
         valid = np.isfinite(state).all(axis=1) & (state[:, 2] > 0)
         for indices in self.orbit_slices:
@@ -172,7 +168,7 @@ class AstrometryModel:
             values[name][valid] = np.where(np.isfinite(ll), ll, -np.inf)
         if self.catalogues:
             signal = self.predict_gost(orbit, state)
-            scale = selected[:, self.jitter_indices['CATALOGUES']]**2
+            scale = selected[:, self.scalar_indices['CATALOGUES']]**2
             for name, source in self.catalogues.items():
                 residual = source['observed'] - signal[:, source['mask']] @ source['GSV'].T
                 quad = np.sum((residual @ source['inv_covariance']) * residual, axis=1)

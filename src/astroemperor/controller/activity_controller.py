@@ -207,14 +207,26 @@ def _conditions(suggestion):
     return suggestion
 
 
+def _statistical_configuration(configuration):
+    """Exclude sampler state that changes after fitting the same model."""
+    configuration = deepcopy(configuration)
+    # Simulation records the adapted temperature ladder on sampler reload.
+    # It is retained in exported run configuration, but is not a model/prior
+    # change and must not split a successive planet-count family.
+    engine = configuration.get('engine_config')
+    if isinstance(engine, dict):
+        engine.pop('betas', None)
+    return configuration
+
+
 def _equivalent_configuration(suggestion):
-    """Evidence-model identity ignores initialization and explanatory labels."""
+    """Evidence-model identity ignores initialization and sampler ladder state."""
     data = deepcopy(suggestion['data'])
     for key in ('output_dir', 'stellar_file'):
         data.get('pre_analysis_config', {}).pop(key, None)
     payload = {'family': suggestion['model']['family'],
                'n_keplerians': suggestion['model']['n_keplerians'],
-               'configuration': suggestion['configuration'], 'data': data,
+               'configuration': _statistical_configuration(suggestion['configuration']), 'data': data,
                'prior_conditions': suggestion['prior_conditions']}
     return sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
@@ -227,7 +239,8 @@ def _activity_family_signature(suggestion):
     orbital = r'(?:lPeriod|Period|Amplitude|Amp_sin|Amp_cos|Phase|Eccentricity|Ecc_sin|Ecc_cos|Longitude|T_0|M0|Inclination|Omega) \d+'
     nuisance = {name: attrs for name, attrs in suggestion['prior_conditions'].items()
                 if not re.fullmatch(orbital, name)}
-    payload = {'family': suggestion['model']['family'], 'configuration': suggestion['configuration'],
+    payload = {'family': suggestion['model']['family'],
+               'configuration': _statistical_configuration(suggestion['configuration']),
                'data': data, 'shared_nuisance_priors': nuisance}
     return sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
@@ -433,7 +446,7 @@ def _seed_period(suggestion, number, period, config):
 
 
 def _add_residual_planet(suggestion, fit, candidate, config):
-    from .block_repo import KeplerianBlock
+    from ..block_repo import KeplerianBlock
     number = suggestion['model']['n_keplerians'] + 1
     parameterisation = suggestion['configuration'].get('keplerian_parameterisation', 0)
     template = KeplerianBlock(parameterisation, number, False)
@@ -560,8 +573,13 @@ def suggest_models(fit_result, diagnostics=None, config=None, output=None):
                 suggestions.append(_conditions(suggestion))
             except ValueError as exc:
                 flags.append({'candidate': candidate, 'reason': str(exc), 'family': family})
+    # Combined residuals guide count expansion. Rank them before the work cap
+    # rather than letting an instrument-file ordering consume all suggestions.
+    residual_candidates = sorted(_candidate_lookup(diagnostics, ('residual',)),
+                                 key=lambda item: (item[0].get('instrument') != 'combined',
+                                                   -float(item[1].get('power') or 0.)))
     # New planets are seeded from residual peaks, never from the original RV maximum.
-    for periodogram, candidate in _candidate_lookup(diagnostics, ('residual',)):
+    for periodogram, candidate in residual_candidates:
         if not candidate.get('significant') or candidate.get('poorly_resolved'):
             continue
         if ('conditional_gp' in str(diagnostics.get('stage', '')) or
@@ -587,8 +605,17 @@ def suggest_models(fit_result, diagnostics=None, config=None, output=None):
                     unique[suggestion['id']]['reasons'].append(reason)
         else:
             unique[suggestion['id']] = suggestion
+    ordered = list(unique.values())
+    # Reserve one slot for the strongest eligible combined residual. Keep the
+    # existing activity-family and alias priorities in the remaining slots.
+    combined = next((item for item in ordered if any(
+        reason.get('origin') == 'significant residual peak' and
+        str(reason.get('periodogram', '')).endswith(':combined')
+        for reason in item['reasons'])), None)
+    if combined is not None:
+        ordered = [combined] + [item for item in ordered if item['id'] != combined['id']]
     return _save({'schema_version': 1, 'parent_run': fit.get('run_id'),
-                  'configuration': cfg, 'suggestions': list(unique.values())[:cfg['max_suggestions']],
+                  'configuration': cfg, 'suggestions': ordered[:cfg['max_suggestions']],
                   'flags': flags, 'status': 'advisory; no fits executed'}, output)
 
 
@@ -626,7 +653,7 @@ def prepare_suggestion(suggestion, simulation_factory=None, output_directory=Non
     planet counts internally. The optional driver below owns those decisions.
     """
     if simulation_factory is None:
-        from .emp import Simulation
+        from ..emp import Simulation
         simulation_factory = Simulation
     simulation = simulation_factory()
     configuration = suggestion['configuration']
@@ -704,8 +731,8 @@ def prepare_suggestion(suggestion, simulation_factory=None, output_directory=Non
         if dynamics:
             simulation.switch_dynamics = True
     if dynamics and simulation.k_start > 1:
-        from .emp_model import Parameter
-        from .param_repo import make_parameter
+        from ..emp_model import Parameter
+        from ..param_repo import make_parameter
         hill = Parameter(make_parameter({
             'name': 'Hill', 'mininame': 'Hill', 'texname': 'Hill',
             'display_name': 'Dynamical Criteria', 'prior': 'Hill',

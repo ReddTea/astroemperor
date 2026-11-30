@@ -14,6 +14,7 @@ from tabulate import tabulate
 from .globals import _OS_ROOT, terminal_width
 from .astrometry.gaia_iad import export_gaia_iad, read_gaia_epoch_csv, read_gaia_iad_metadata
 from .astrometry.astrometry_geometry import validate_tangent_origin
+from .astrometry.catalogue_inputs import read_catalogue_table, gaia_reference_id
 from .globals import DAYS_PER_YEAR, MAS_PER_DEG
 
 
@@ -226,7 +227,7 @@ class DataWrapper(object):
 
     def _mk_RV_diagnostics(self):
         """Preserve raw activity data outside the positional fitting frame."""
-        from .activity_inputs import read_activity_rv
+        from .controller.activity_inputs import read_activity_rv
 
         m = self['RV']
         m['diagnostics'] = []
@@ -320,7 +321,7 @@ class DataWrapper(object):
         frame = pd.read_csv(os.path.join(m['PATH'], filename),
                             sep=r'\s+' if whitespace else ',',
                             dtype={'ID': str, 'source_id': str}
-                            if identifier == 'hipgaia.hg123' else None)
+                            if identifier in ('hipgaia.hg123', 'catalogue.hg234') else None)
         frame.columns = frame.columns.astype(str).str.strip()
         return frame
 
@@ -405,21 +406,28 @@ class DataWrapper(object):
                                  for name, key in (('HIPP2', 'hipp2_iad'), ('GDR4', 'gdr4_iad')))
         need_anchor = absolute_requested and anchor is None and not solutions
         need_table = bool(selection['catalogues']) or bool(required - set(solutions)) or need_anchor
-        if need_table and inventory.get('hipgaia.hg123'):
-            m['df_hg123'] = self._load_am_table(inventory, loaded, 'hipgaia.hg123')
-            frame = m['df_hg123']
-            if 'catalog' in frame:
-                names = [self._am_name(name) for name in frame['catalog']]
-            elif len(frame) == 3:
-                names = ['HIPP2', 'GDR2', 'GDR3']
-            else:
-                raise ValueError('Catalogue tables with other than three legacy rows need a catalog column')
-            if len(set(names)) != len(names):
-                raise ValueError('Duplicate solution names in hipgaia.hg123')
+        # A present hg234 table owns the default reference even when the
+        # selected measurements still use older catalogue solutions.
+        preferred = bool(inventory.get('catalogue.hg234'))
+        need_table = need_table or (anchor is None and preferred)
+        identifier = 'catalogue.hg234' if preferred else 'hipgaia.hg123'
+        if need_table and inventory.get(identifier):
+            files = inventory[identifier]
+            if len(files) != 1:
+                raise ValueError('Expected one ' + identifier + ' file in ' + m['PATH'])
+            filename = files[0]
+            frame, names = read_catalogue_table(os.path.join(m['PATH'], filename))
+            loaded.append(filename)
+            m['df_hg123'] = frame
+            m['catalogue_path'] = os.path.join(m['PATH'], filename)
+            m['catalogue_identifier'] = identifier
             m['catalog_rows'] = {name: index for index, name in enumerate(names)}
             for name, row in zip(names, frame.to_dict('records')):
                 if name not in solutions:
                     solutions[name] = row
+            if anchor is None and preferred:
+                anchor = 'GDR4'
+                required.add(anchor)
 
         return solutions, anchor, required
 
@@ -467,13 +475,15 @@ class DataWrapper(object):
                 if name != 'GDR4' or gdr4_identifier != 'gdr4.csv':
                     m[key] = self._load_am_table(inventory, loaded, identifier)
         if m['AM_gdr4'] and m.get('gdr4_preparation'):
-            self._validate_gaia_source(m['gdr4_preparation'], m['fit_reference'],
-                                       m['fit_reference_name'])
-            # Even a HIPP2 fit anchor can accompany Gaia metadata identifying
-            # the target. Check that identity without enabling its likelihood.
-            for name in ('GDR3', 'GDR4'):
-                if name in solutions:
-                    self._validate_gaia_source(m['gdr4_preparation'], solutions[name], name)
+            # Earlier Gaia release IDs are not a DR4 crossmatch, even when the
+            # integers happen to agree. Only DR4 metadata or an explicit
+            # gdr4_source_id establishes that association.
+            identity = self._validate_gaia_source(
+                m['gdr4_preparation'], m['fit_reference'], m['fit_reference_name'])
+            if 'GDR4' in solutions:
+                identity = self._validate_gaia_source(
+                    m['gdr4_preparation'], solutions['GDR4'], 'GDR4') or identity
+            m['gaia_reference_identity'] = 'verified' if identity else 'unresolved'
         if m['AM_cata']:
             missing = set(m['cats']) - set(m['catalog_rows'])
             if missing:
@@ -490,20 +500,14 @@ class DataWrapper(object):
     @staticmethod
     def _validate_gaia_source(preparation, reference, reference_name=None):
         source_id = preparation.get('source_id')
-        reference_id = reference.get('source_id')
-        # Gaia DR2 identifiers can differ from DR3/DR4; the archive identifier
-        # is comparable here only for a DR3/DR4 anchor or explicit source_id.
-        if (reference_id is None or pd.isna(reference_id)) and reference_name in ('GDR3', 'GDR4'):
-            reference_id = reference.get('ID')
-        if source_id is not None and reference_id is not None and not pd.isna(reference_id):
-            try:
-                reference_id = int(reference_id)
-            except (TypeError, ValueError, OverflowError) as exc:
-                raise ValueError('Invalid Gaia source_id in fit reference') from exc
+        reference_id = gaia_reference_id(reference, reference_name)
+        if source_id is not None and reference_id is not None:
             if reference_id != int(source_id):
                 raise ValueError('Gaia CSV source_id ' + str(source_id)
                                  + ' does not match the reference source_id '
                                  + str(reference_id))
+            return True
+        return False
 
     def _am_solution(self, name, solution):
         if not isinstance(solution, dict):
@@ -556,6 +560,9 @@ class DataWrapper(object):
         m['fit_reference'] = None
         m['gdr4_preparation'] = None
         m['fit_reference_name'] = None
+        m['catalogue_path'] = None
+        m['catalogue_identifier'] = None
+        m['gaia_reference_identity'] = 'unresolved'
         m['common_t'] = None
         m['AM_iref_'] = None
         m['AM_catalogs_'] = pd.DataFrame()
@@ -593,7 +600,8 @@ class DataWrapper(object):
         anchor = m['fit_reference']
         # Retain the legacy two-catalogue tangent convention for existing runs.
         # A lone catalogue uses the fit-reference declination.
-        dec = frame['dec'].iloc[0] if len(frame) > 1 else anchor['dec']
+        legacy_projection = m['catalogue_identifier'] != 'catalogue.hg234' and len(frame) > 1
+        dec = frame['dec'].iloc[0] if legacy_projection else anchor['dec']
         m['projection_reference'] = dict(anchor, tangent_dec=float(dec))
         frame['ra'] = (frame['ra'] - anchor['ra']) * np.cos(np.deg2rad(dec)) * MAS_PER_DEG
         frame['dec'] = (frame['dec'] - anchor['dec']) * MAS_PER_DEG

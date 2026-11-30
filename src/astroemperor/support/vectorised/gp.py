@@ -7,6 +7,9 @@ The coefficient conventions and SHO regularisation match celerite2.terms.
 
 import numpy as np
 
+from ...kernel_specs import supports_vectorised_kernel
+from ...param_repo import ParameterLayout
+
 
 def _real(a, c):
     zero = np.zeros_like(a)
@@ -48,23 +51,7 @@ class Kernel:
 
     @staticmethod
     def supports(specification):
-        terms, parameters = specification.get('terms', []), specification.get('params', [])
-        if not terms or len(terms) != len(parameters):
-            return False
-        for name, params in zip(terms, parameters):
-            keys = set(params)
-            if name == 'SHOTerm':
-                if (len(keys & {'w0', 'rho'}) != 1 or len(keys & {'Q', 'tau'}) != 1
-                        or len(keys & {'S0', 'sigma'}) != 1
-                        or keys - {'w0', 'rho', 'Q', 'tau', 'S0', 'sigma', 'eps'}):
-                    return False
-            elif keys != {'RealTerm': {'a', 'c'},
-                          'Matern32Term': {'sigma', 'rho'},
-                          'RotationTerm': {'period', 'sigma', 'Q0', 'dQ', 'f'},
-                          'GonzRotationTerm': {'rho', 'tau', 'A1', 'A2'}}.get(name):
-                return False
-        # EMPEROR's special Gonz kernel consumes the whole GP block.
-        return 'GonzRotationTerm' not in terms or terms == ['GonzRotationTerm']
+        return supports_vectorised_kernel(specification)
 
     def __init__(self, specification, indices):
         if not self.supports(specification):
@@ -184,6 +171,7 @@ class GPLikelihood:
             raise ValueError('GP chunk_size must be a positive integer')
         self.scalar = scalar
         self.model = model
+        self.layout = ParameterLayout(model.fixed)
         self.observations = np.asarray(observations, dtype=float)
         self.kernel = kernel
         self.astrometry = astrometry
@@ -205,12 +193,7 @@ class GPLikelihood:
         result = np.empty(len(theta))
         for start in range(0, len(theta), self.chunk_size):
             part = theta[start:start + self.chunk_size]
-            if part.shape[1] != len(self.model.fixed):
-                full = np.empty((len(part), len(self.model.fixed)))
-                full[:, self.model.free] = part
-                full[:, ~self.model.free] = self.model.fixed_values
-            else:
-                full = part
+            full = self.layout.expand(part)
             with np.errstate(over='ignore', divide='ignore', invalid='ignore'):
                 prediction, variance = self.model(full)
                 values = self.solver(self.model.times, self.observations - prediction,

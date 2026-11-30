@@ -320,7 +320,7 @@ class ActivityWorkflow:
                         'rv_time_scale', 'astrometry_orbit_limits', 'instrument_names_RV')
         configuration = {name: copy.deepcopy(getattr(self, name)) for name in config_names if hasattr(self, name)}
         if configuration.get('joint_astrometry_inputs'):
-            from .astrometry_inputs import encode_joint_inputs
+            from ..astrometry.astrometry_inputs import encode_joint_inputs
             configuration['joint_astrometry_inputs'] = encode_joint_inputs(self.joint_astrometry_inputs)
         configuration['constrain'] = dict(copy.deepcopy(self.constrain), method='None')
         engine = getattr(self, 'engine__', None)

@@ -13,8 +13,8 @@ from pathlib import Path
 import numpy as np
 
 from astroemperor import Simulation
-from astroemperor.activity_controller import fit_cycle_sinusoid, suggest_models
-from astroemperor.activity_workflow import write_json
+from astroemperor.controller.activity_controller import fit_cycle_sinusoid, suggest_models
+from astroemperor.controller.activity_workflow import write_json
 
 
 def screening_example(target, root, destination):
