@@ -690,7 +690,8 @@ def plot_KeplerianModel(model_=None, options={}):
 
     data_keps_c = add_blocks_to_data(data_c, blocks_keps, tail='cont_AllKep')
 
-    mk_dual_plot(data_keps, data_keps_c, savename='KeplerianModel')
+    with pl.rc_context({'font.family': 'monospace'}):
+        mk_dual_plot(data_keps, data_keps_c, savename='KeplerianModel')
 
 
     # plot phases
@@ -706,9 +707,10 @@ def plot_KeplerianModel(model_=None, options={}):
         data_c = _continuum_frame(data_folded['BJD'])
         data_keps_c = add_blocks_to_data(data_c, [b], tail=f'cont_FoldKep0{counter}')
 
-        mk_dual_plot(data_folded, data_keps_c,
-                     savename=f'KeplerianBlock_{counter}',
-                     isfold=True)
+        with pl.rc_context({'font.family': 'monospace'}):
+            mk_dual_plot(data_folded, data_keps_c,
+                         savename=f'KeplerianBlock_{counter}',
+                         isfold=True)
         counter += 1
 
 
@@ -835,130 +837,12 @@ def _iad_plot_data(source, report, orbital, binning='ccd'):
 
 
 def _plot_iad_model(model_, input_theta, options, source_name, display_name, filename):
-    """Plot model-conditioned AL projections and the fitted residuals.
-
-    An IAD scan measures one coordinate. The sky display keeps the fitted
-    cross-scan coordinate and displaces the orbit along the measured direction.
-    Proper motion, parallax and reduction offsets are removed using the same
-    full prediction as the likelihood, including absolute-position GDR4 inputs.
-    """
-    from astropy.time import Time
-    from matplotlib.collections import LineCollection
-
-    data_am = getattr(model_, 'data_AM', None)
-    if (not data_am or source_name not in data_am.get('iad_sources', {})
-            or data_am['iad_sources'][source_name]['data'].empty):
-        raise ValueError('No ' + source_name + ' IAD observations are loaded')
-    options = {} if options is None else dict(options)
-    runtime = _iad_plot_runtime(model_, options.get('saveloc'))
-    theta, expanded = _iad_plot_parameters(model_, input_theta, runtime)
-    source = runtime['IAD_SOURCES'][source_name]
-    report = runtime['loglike_AM_components'](theta, return_diagnostics=True)[source_name]
-    if 'variance' not in report or not np.isfinite(report['loglike']):
-        raise ValueError('Cannot plot an invalid ' + source_name + ' astrometric prediction')
-    orbital = np.asarray(runtime['astrometry_iad_model'](expanded)[:2, source['slice']], dtype=float)
-    planet_slices = runtime['AM_KEPLER_SLICES']
-    if options.get('_planet_index') is not None:
-        planet_slices = [planet_slices[options['_planet_index']]]
-        parallax = runtime['AM_PLX_ref'] - expanded[runtime['AM_OFFSET_SLICE']][2]
-        orbital = np.asarray(runtime['calc_astro_new'](expanded[planet_slices[0]], parallax)
-                             [:2, source['slice']], dtype=float)
-    plot_data = _iad_plot_data(
-        source, report, orbital,
-        binning=options.get('binning', source.get('display_binning', 'ccd')))
-    times, residuals = plot_data['times'], plot_data['residuals']
-    sigma, raw_sigma = plot_data['sigma'], plot_data['raw_sigma']
-    orbital, observations = plot_data['orbital'], plot_data['observations']
-
-    # Use one common JD grid for all orbits; separate phase grids cannot be
-    # summed into a physical multi-planet trajectory.
-    if planet_slices:
-        periods = np.asarray([expanded[parameter_slice][0] for parameter_slice in planet_slices])
-        if not np.isfinite(periods).all() or np.any(periods <= 0):
-            raise ValueError('Astrometric plot orbital periods must be positive')
-        source_times = source['data']['BJD'].to_numpy(dtype=float)
-        span = max(periods.max(), np.ptp(source_times))
-        points = int(options.get('orbit_points', min(20000, max(1500, 32 * span / periods.min()))))
-        from .astrometry.joint_astrometry import elapsed_in_scale
-        curve_times = elapsed_in_scale(
-            np.linspace(source_times.min(), source_times.min() + span, max(points, 2)),
-            runtime['common_t'], runtime['AM_ORBIT_TIME_SCALE'], source.get('time_scale', 'tcb'))
-        curve = np.zeros((6, len(curve_times)))
-        parallax = runtime['AM_PLX_ref'] - expanded[runtime['AM_OFFSET_SLICE']][2]
-        for parameter_slice in planet_slices:
-            curve += runtime['calc_astro_new_t'](expanded[parameter_slice], parallax, tt=curve_times)
-    else:
-        curve = np.zeros((6, 1))
-
-    normalize = plc.Normalize(vmin=times.min(), vmax=times.max() if np.ptp(times) else times[0] + 1)
-    cmap = pl.get_cmap(options.get('cmap', 'plasma'))
-    colors = cmap(normalize(times))
-    width = options.get('line_width', 2)
-    size = options.get('scatter_size', 20)
-    label_size = options.get('label_fontsize', 18)
-    tick_size = options.get('tick_labelsize', 12)
-    title_size = options.get('title_fontsize', 12)
-    with pl.rc_context({'font.family': 'monospace'}):
-        fig, (sky, residual_axis) = pl.subplots(
-            1, 2, figsize=options.get('figsize', (12, 5)), constrained_layout=True)
-        sky.plot(curve[0], curve[1], color='black', linewidth=width, label='Fitted orbit')
-        sky.plot(0, 0, marker='+', color='black', ms=12, mew=2,
-                 ls='none', label='Barycentre', zorder=4)
-        if len(planet_slices) == 1 and options.get('nodes', True):
-            nodes = runtime['calc_astro_nodes'](expanded[planet_slices[0]], parallax)
-            sky.plot(nodes[0, 2:], nodes[1, 2:], color='0.6', ls=':', lw=1)
-            sky.plot([0, nodes[0, 1]], [0, nodes[1, 1]], color='0.6', lw=1)
-        for key, alpha, linewidth in (('sky_total_segments', 0.30, width),
-                                      ('sky_formal_segments', 0.75, 0.8)):
-            segments = plot_data[key]
-            bar_colors = np.repeat(colors, segments.shape[1], axis=0)
-            sky.add_collection(LineCollection(segments.reshape(-1, 2, 2), colors=bar_colors, alpha=alpha,
-                                               linewidths=linewidth, zorder=1))
-        sky.scatter(orbital[0], orbital[1], s=size * 1.5, facecolors='none',
-                    edgecolors=colors, linewidths=1, label=display_name + ' model', zorder=2)
-        point_label = source_name + ' IAD'
-        if plot_data['binning'] == 'transit':
-            point_label += ' (transit means)'
-        sky.scatter(observations[:, 0], observations[:, 1], c=times, cmap=cmap,
-                    norm=normalize, s=size, label=point_label, zorder=3)
-        sky.set_xlabel(r'$\Delta\alpha_*\ [\mathrm{mas}]$', fontsize=label_size)
-        sky.set_ylabel(r'$\Delta\delta\ [\mathrm{mas}]$', fontsize=label_size)
-        sky.set_title('(a) ' + display_name + ' AL projections', fontsize=title_size)
-        format_sky_axis(sky, adjustable='box')
-        sky.legend(loc='best', fontsize=min(options.get('legend_fs', 11), 11), frameon=False)
-
-        # Error bars propagate the fitted variance; thin bars propagate only
-        # formal measurement errors. Binning never changes the likelihood rows.
-        years = Time(times, format='jd', scale=source.get('time_scale', 'tcb')).jyear
-        residual_axis.errorbar(years, residuals, yerr=sigma, fmt='o', ms=2,
-                               color='0.55', ecolor='0.75', alpha=0.6, elinewidth=width)
-        residual_axis.errorbar(years, residuals, yerr=raw_sigma, fmt='none',
-                               ecolor=colors, elinewidth=0.8)
-        residual_axis.scatter(years, residuals, c=times, cmap=cmap, norm=normalize,
-                              s=size, zorder=3)
-        residual_axis.axhline(0, color='0.4', linewidth=1)
-        residual_axis.set_xlabel('Epoch [year]', fontsize=label_size)
-        residual_axis.set_ylabel('O - C [mas]', fontsize=label_size)
-        residual_axis.set_title('(b) ' + display_name + ' residuals', fontsize=title_size)
-        residual_axis.xaxis.set_major_locator(MaxNLocator(5))
-        for axis in (sky, residual_axis):
-            axis.tick_params(which='major', labelsize=tick_size,
-                             length=options.get('major_tick_length', 6), direction='in')
-            axis.tick_params(which='minor', length=options.get('minor_tick_length', 3), direction='in')
-            axis.minorticks_on()
-        set_spine_width((sky, residual_axis), options.get('fm_frame_lw', 1.5))
-        output = Path(options.get('saveloc', '.')) / 'plots' / 'models'
-        output.mkdir(parents=True, exist_ok=True)
-        if options.get('_planet_index') is not None:
-            fig.suptitle(f'Planet {options["_planet_index"] + 1}; other planets removed')
-        fig.savefig(output / (filename + '.' + options.get('format', 'png')),
-                    dpi=options.get('dpi', 150), bbox_inches='tight')
-    pl.close(fig)
-    return fig
+    from .astrometry.astrometry_plotting import plot_iad
+    return plot_iad(model_, input_theta, options, source_name, display_name, filename)
 
 
 def plot_hipparcos(model_=None, input_theta=None, options=None):
-    """Save the two-panel Hipparcos orbit/AL-residual figure; return its Figure."""
+    """Save the Hipparcos IAD view, or the selected joint astrometry figure."""
     if getattr(model_, 'joint_astrometry', None):
         return _plot_joint_astrometry(model_, input_theta, options, 'hipparcos_model')
     return _plot_iad_model(model_, input_theta, options, 'HIPP2', 'Hipparcos', 'hipparcos_model')
@@ -970,7 +854,7 @@ def _plot_joint_astrometry(model_, input_theta, options, filename):
 
 
 def plot_gdr4(model_=None, input_theta=None, options=None):
-    """Save the two-panel GDR4 orbit/AL-residual figure; return its Figure."""
+    """Save the selected Gaia astrometry view and optional per-planet figures."""
     if getattr(model_, 'joint_astrometry', None):
         return _plot_joint_astrometry(model_, input_theta, options, 'gdr4_model')
     figure = _plot_iad_model(model_, input_theta, options, 'GDR4', 'GDR4', 'gdr4_model')
@@ -981,7 +865,7 @@ def plot_gdr4(model_=None, input_theta=None, options=None):
         for index in range(len(planets)):
             figure.planet_figures.append(_plot_iad_model(
                 model_, input_theta, dict(options, _planet_index=index), 'GDR4', 'GDR4',
-                f'gdr4_model_planet_{index + 1}'))
+                'gdr4_model'))
     return figure
 
 
@@ -1589,7 +1473,7 @@ def _activity_plot_results(my_data, options):
     A model frame cannot restore raw indicator units, errors, or missing masks.
     Pass Simulation.activity_diagnostics for provenance-preserving plots.
     """
-    from .controller.activity import analyze
+    from .cloak.activity import analyze
     if isinstance(my_data, dict) and 'periodograms' in my_data:
         return my_data
     records = []
@@ -1613,7 +1497,7 @@ def _activity_plot_results(my_data, options):
 
 def plot_periodogram_new(my_data, options=None):
     """Plot computed diagnostics; a dataframe is an explicit legacy adapter."""
-    from .controller.activity import plot_periodograms
+    from .cloak.activity import plot_periodograms
     options = options or {}
     result = _activity_plot_results(my_data, options)
     destination = Path(options['saveloc']) / 'plots' if options.get('saveloc') else None
@@ -1626,7 +1510,7 @@ def plot_periodogram_new(my_data, options=None):
 
 def plot_correlogram(my_data, options=None):
     """Plot stored correlation coefficients without recomputing their analysis."""
-    from .controller.activity import plot_correlograms
+    from .cloak.activity import plot_correlograms
     options = options or {}
     result = _activity_plot_results(my_data, options)
     destination = Path(options['saveloc']) / 'plots' if options.get('saveloc') else None

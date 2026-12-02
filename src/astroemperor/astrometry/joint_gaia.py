@@ -35,11 +35,57 @@ def _read_epoch_data(path, options):
 
     from astropy.io.votable import parse_single_table
 
-    table = parse_single_table(path).to_table(use_names_over_ids=True)
+    archive = parse_single_table(path)
+    table = archive.to_table(use_names_over_ids=True)
     raw = pd.DataFrame({name: [_archive_cell(value) for value in table[name]]
                         for name in table.colnames})
+    # DATAMODEL_STANDARD may store these documented per-source scalars as
+    # TABLE PARAMs rather than repeating them in every transit FIELD. No other
+    # PARAM becomes observation data; original FIELD arrays/masks stay intact.
+    source_scalars = {'source_id': ('long', ''), 'solution_id': ('long', ''),
+                      'ra0': ('double', 'deg'), 'dec0': ('double', 'deg')}
+    constants = {}
+    for parameter in archive.params:
+        name = parameter.name or parameter.ID
+        if name not in source_scalars:
+            continue
+        if name in constants:
+            raise ValueError('Duplicate per-source TABLE PARAM: ' + name)
+        datatype, unit = source_scalars[name]
+        native_unit = '' if parameter.unit is None else str(parameter.unit)
+        if (parameter.datatype != datatype or native_unit != unit
+                or parameter.arraysize not in (None, '1')):
+            raise ValueError('Unverified native per-source PARAM datatype/unit/shape: ' + name)
+        value = parameter.value
+        if isinstance(value, np.ndarray) and value.size == 1:
+            value = value.reshape(-1)[0]
+        if datatype == 'long':
+            value = _identifier(value, name)
+            if value <= 0:
+                raise ValueError('Per-source PARAM requires a positive exact identifier: ' + name)
+            serialized = str(value)
+        else:
+            value = float(value)
+            if not np.isfinite(value):
+                raise ValueError('Per-source coordinate PARAM is not finite: ' + name)
+            serialized = str(value)
+        field_present = name in raw
+        if field_present:
+            for item in raw[name]:
+                previous = _identifier(item, name) if datatype == 'long' else float(item)
+                if previous != value:
+                    raise ValueError('FIELD conflicts with per-source TABLE PARAM: ' + name)
+        else:
+            raw[name] = serialized
+        constants[name] = {'origin': 'TABLE_PARAM', 'datatype': datatype, 'unit': unit,
+                           'value': serialized, 'field_present': field_present,
+                           'broadcast_rows': 0 if field_present else len(raw)}
     result = _prepare_gaia_epoch(raw, path, options, input_format='votable')
     result['archive_table'] = table
+    if constants:
+        result['archive_constant_params'] = constants
+        result['processing']['broadcast_table_params'] = [name for name, entry in constants.items()
+                                                         if not entry['field_present']]
     return result
 
 

@@ -17,16 +17,20 @@ from ..globals import (
 
 
 _MODE_DATASETS = {
-    'none': (('gaia', 'Gaia DR4'),),
-    'hip2_iad_recalibrated': (('gaia', 'Gaia DR4'), ('hipparcos', 'Hipparcos IAD')),
-    'catalogue': (('gaia', 'Gaia DR4'), ('hipparcos', 'Hipparcos catalogue')),
+    'GDR4_ONLY': (('gaia', 'Gaia DR4'),),
+    'GDR4_HIAD': (('gaia', 'Gaia DR4'), ('hipparcos', 'Hipparcos IAD')),
+    'GDR4_HCAT': (('gaia', 'Gaia DR4'), ('hipparcos', 'Hipparcos catalogue')),
 }
 MODES = {mode: tuple(name for _, name in datasets) for mode, datasets in _MODE_DATASETS.items()}
+_MODE_ALIASES = {'none': 'GDR4_ONLY', 'hip2_iad_recalibrated': 'GDR4_HIAD',
+                 'catalogue': 'GDR4_HCAT'}
 CATALOGUE_ORDER = ('ra_star', 'dec', 'parallax', 'pmra_star', 'pmdec')
 
 
 def validate_astrometry_mode(mode, *, allow_gost=False):
     """Validate one explicit selector, optionally including the legacy preset."""
+    if isinstance(mode, str):
+        mode = _MODE_ALIASES.get(mode, mode)
     if not isinstance(mode, str) or (mode not in MODES and not (allow_gost and mode == 'GOST')):
         choices = ('GOST, ' if allow_gost else '') + ', '.join(MODES)
         raise ValueError('astrometry_mode must select exactly one of ' + choices)
@@ -35,7 +39,7 @@ def validate_astrometry_mode(mode, *, allow_gost=False):
 
 def astrometry_input_keys(mode):
     """Return the required prepared-input keys for one joint astrometry mode."""
-    validate_astrometry_mode(mode)
+    mode = validate_astrometry_mode(mode)
     return {key for key, _ in _MODE_DATASETS[mode]}
 
 
@@ -487,6 +491,7 @@ class JointAstrometry:
 
 
 def select_datasets(mode, inputs):
+    mode = validate_astrometry_mode(mode)
     expected = astrometry_input_keys(mode)
     if not isinstance(inputs, Mapping) or set(inputs) != expected:
         raise ValueError(f'astrometry_mode={mode} requires inputs {sorted(expected)} and no other astrometry')
@@ -497,12 +502,14 @@ def select_datasets(mode, inputs):
         raise ValueError('Gaia epoch data must declare release DR4')
     if gaia.reference_al is not None:
         raise ValueError('Gaia DR4 epoch inputs must use archive local-plane along-scan positions')
-    if mode == 'none':
+    if mode == 'GDR4_ONLY':
         return dict(zip(MODES[mode], (gaia,)))
     hip = inputs['hipparcos']
-    if mode == 'catalogue':
+    if mode == 'GDR4_HCAT':
         if not isinstance(hip, CatalogueAstrometry):
-            raise ValueError('Catalogue mode requires a standalone Hipparcos catalogue with its fixed operator')
+            raise ValueError('Catalogue mode requires a recalibrated Hipparcos catalogue with its fixed operator')
+        if hip.provenance.get('reduction') != 'Hip2_recalibrated':
+            raise ValueError('GDR4_HCAT requires a BMB23 recalibrated Hipparcos catalogue')
     elif (not isinstance(hip, EpochAstrometry) or hip.reference_al is None
           or not hip.provenance.get('recalibrated')):
         raise ValueError('IAD mode requires recalibrated Hipparcos-2 epochs with their reference path')

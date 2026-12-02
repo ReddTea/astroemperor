@@ -3,7 +3,7 @@
 # -*- coding: utf-8 -*-
 
 # Metadata about the package
-__version__ = '1.1'
+__version__ = '1.1.1'
 __name__ = 'astroemperor'
 __url__ = "https://astroemperor.readthedocs.io"
 
@@ -28,19 +28,31 @@ def _register_legacy_imports():
         **{name: 'astrometry.' + name for name in (
             'gaia_iad', 'joint_astrometry', 'joint_gaia', 'joint_hipparcos',
             'astrometry_geometry', 'astrometry_inputs', 'astrometry_plotting')},
-        **{name: 'controller.' + name for name in (
-            'activity', 'activity_controller', 'activity_inputs',
+        **{name: 'cloak.' + name for name in (
+            'activity', 'activity_inputs',
             'activity_workflow', 'stellar_catalogues', 'stellar_enrichment',
             'stellar_simbad')},
+        'activity_controller': 'cloak.search',
     }
+
+    # The former controller package is an alias, not a second copy of CLOAK.
+    # Keep nested imports and serialized ActivityWorkflow references usable.
+    cloak = import_module(__name__ + '.cloak')
+    sys.modules[__name__ + '.controller'] = cloak
+    setattr(sys.modules[__name__], 'controller', cloak)
+    for name in ('activity', 'activity_controller', 'activity_inputs',
+                 'activity_workflow', 'stellar_catalogues',
+                 'stellar_enrichment', 'stellar_simbad'):
+        destinations['controller.' + name] = destinations[name]
 
     def register(name, destination):
         old_name = __name__ + '.' + name
         new_name = __name__ + '.' + destination
+        parent_name, _, attribute_name = old_name.rpartition('.')
         module = sys.modules.get(new_name)
         if module is None:
             module = ModuleType(old_name, 'Compatibility alias for ' + new_name)
-            module.__package__ = __name__
+            module.__package__ = parent_name
             module.__spec__ = ModuleSpec(old_name, loader=None)
 
             def resolve(attribute):
@@ -52,12 +64,12 @@ def _register_legacy_imports():
                 module.__dict__.pop('__getattr__', None)
                 module.__dict__.update(vars(canonical))
                 sys.modules[old_name] = canonical
-                setattr(sys.modules[__name__], name, canonical)
+                setattr(sys.modules[parent_name], attribute_name, canonical)
                 return getattr(canonical, attribute)
 
             module.__getattr__ = resolve
         sys.modules[old_name] = module
-        setattr(sys.modules[__name__], name, module)
+        setattr(sys.modules[parent_name], attribute_name, module)
 
     for name, destination in destinations.items():
         register(name, destination)

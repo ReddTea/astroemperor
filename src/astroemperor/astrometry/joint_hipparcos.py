@@ -1,9 +1,13 @@
 """Hipparcos observations and fixed catalogue estimators for joint RV fits."""
 
 from collections.abc import Mapping
+from hashlib import sha256
 from importlib.metadata import version
+import json
+import os
 from pathlib import Path
 import re
+import tempfile
 
 from astropy.time import Time
 import numpy as np
@@ -11,7 +15,7 @@ import pandas as pd
 from scipy.linalg import cholesky, solve_triangular
 
 from .joint_astrometry import (
-    CATALOGUE_ORDER, CatalogueAstrometry, EpochAstrometry, YEAR, _covariance,
+    CATALOGUE_ORDER, CatalogueAstrometry, EpochAstrometry, FrameCalibration, YEAR, _covariance,
 )
 
 
@@ -20,6 +24,145 @@ FIXED_DISPERSION_MAS = 2.25
 HIP2_RECALIBRATION = 'Brandt, Michalik & Brandt (2023), doi:10.1093/rasti/rzad011'
 _REDUCTIONS = ('Hip1', 'Hip2', 'Hip2_recalibrated')
 _REFERENCE_TERMS = ('parallax', 'pmra', 'pmdec', 'accra', 'accdec', 'jerkra', 'jerkdec')
+HIP2_HEADER = '# astroemperor_hip2 '
+_HIP2_FORMAT_VERSION = 1
+
+
+def _plain(value):
+    """Portable metadata without losing integer identifiers or float precision."""
+    if isinstance(value, FrameCalibration):
+        return {name: _plain(getattr(value, name)) for name in
+                ('design', 'mean', 'covariance', 'provenance')}
+    if isinstance(value, Mapping):
+        return {str(key): _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, np.ndarray)):
+        return [_plain(item) for item in value]
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, Path):
+        return str(value)
+    return value
+
+
+def _hip2_header(path):
+    """Read the versioned inline raw-loader or exact prepared-product header."""
+    header = None
+    with Path(path).open() as stream:
+        for line in stream:
+            if not line.lstrip().startswith('#'):
+                break
+            if line.startswith(HIP2_HEADER):
+                if header is not None:
+                    raise ValueError('Duplicate inline Hipparcos metadata')
+                try:
+                    header = json.loads(line[len(HIP2_HEADER):])
+                except ValueError as exc:
+                    raise ValueError('Invalid inline Hipparcos metadata') from exc
+    if header is not None and (not isinstance(header, dict)
+            or header.get('version') != _HIP2_FORMAT_VERSION
+            or header.get('kind') not in ('raw', 'prepared')):
+        raise ValueError('Unsupported inline Hipparcos metadata version or kind')
+    return header
+
+
+def _prepared_hip2(path, header, input_state, overrides):
+    """Hydrate a cache directly: never refit it or rebuild its tangent origin."""
+    if input_state not in (None, 'recalibrated'):
+        raise ValueError('Prepared Hipparcos input is recalibrated; input_state conflicts')
+    if any(value is not None for value in overrides.values()):
+        raise ValueError('Prepared Hipparcos input carries its own metadata; loader overrides conflict')
+    try:
+        frame = pd.read_csv(path, sep=r'\s+', comment='#', float_precision='round_trip')
+        options = dict(header['epoch'])
+        options.update(times=frame['BJD'].to_numpy(), scan_ra=frame['CPSI'].to_numpy(),
+                       scan_dec=frame['SPSI'].to_numpy(), parallax_factor=frame['PARF'].to_numpy(),
+                       observed=frame['RES'].to_numpy(), reference_al=frame['REFERENCE_AL'].to_numpy())
+        options['metadata'] = dict(options.get('metadata', {}), native_years=frame['EPOCH'].to_numpy())
+        for column, name in (('IORB', 'transit_id'), ('FIXED_SIGNAL', 'fixed_signal'),
+                             ('PARF_RADIAL', 'parallax_factor_radial')):
+            options[name] = frame[column].to_numpy() if column in frame else None
+        if options.get('calibration') is not None:
+            options['calibration'] = FrameCalibration(**options['calibration'])
+        data = EpochAstrometry(**options)
+        if (not data.provenance.get('recalibrated')
+                or data.provenance.get('reduction') != 'Hip2_recalibrated'):
+            raise ValueError('Prepared Hipparcos metadata must describe recalibrated Hip2')
+        return data
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f'Invalid prepared Hipparcos input {path}: {exc}') from exc
+
+
+def write_hip2_iad(path, data, *, fingerprint=None):
+    """Write an exact recalibrated .abs product with inline metadata, atomically.
+
+    The version-1 ``# astroemperor_hip2 `` header contains covariance, the
+    original tangent point, full refitted reference vector/path provenance and
+    any external calibration. The table contains JD TCB times and native scan
+    years. No sidecar is needed; original downloaded measurements are untouched.
+    """
+    if (not isinstance(data, EpochAstrometry) or data.reference_al is None
+            or not data.provenance.get('recalibrated')):
+        raise ValueError('Only prepared recalibrated Hipparcos epochs can be cached')
+    path = Path(path)
+    epoch = {name: _plain(getattr(data, name)) for name in
+             ('tangent_point', 'covariance', 'provenance', 'calibration', 'metadata')}
+    epoch['metadata'].pop('native_years', None)
+    header = dict(version=_HIP2_FORMAT_VERSION, kind='prepared', fingerprint=fingerprint, epoch=epoch)
+    frame = pd.DataFrame(dict(BJD=data.times, EPOCH=data.metadata['native_years'],
+                              PARF=data.parallax_factor, CPSI=data.scan_ra, SPSI=data.scan_dec,
+                              RES=data.observed, SRES=np.sqrt(data.covariance if data.covariance.ndim == 1
+                                                             else data.covariance.diagonal()),
+                              REFERENCE_AL=data.reference_al))
+    for name, value in (('IORB', data.transit_id), ('FIXED_SIGNAL', data.fixed_signal),
+                        ('PARF_RADIAL', data.parallax_factor_radial)):
+        if value is not None:
+            frame[name] = value
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(HIP2_HEADER + json.dumps(header, separators=(',', ':'), allow_nan=False) + '\n')
+            frame.to_csv(stream, sep=' ', index=False, float_format='%.17g')
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def prepare_hip2_iad(path, *, cache_path=None, **options):
+    """Load/recalibrate original Hip2 once and reuse a fingerprinted .abs cache.
+
+    ``target_hip2.abs`` defaults to ``target_hip2r.abs``. Changes to source
+    bytes, loader options or the fixed recalibration invalidate the cache.
+    Pass an already prepared product to read it without applying corrections.
+    """
+    path = Path(path)
+    header = _hip2_header(path) if path.suffix.lower() == '.abs' else None
+    if header is not None and header['kind'] == 'prepared':
+        return load_hip2_iad(path, **options)
+    if cache_path is None:
+        name = (path.stem[:-5] + '_hip2r.abs' if path.stem.endswith('_hip2')
+                else path.stem + 'r.abs')
+        cache_path = path.with_name(name)
+    cache_path = Path(cache_path)
+    if cache_path.resolve() == path.resolve():
+        raise ValueError('Hipparcos cache must not overwrite the original input')
+    settings = dict(options=options, source_path=path.resolve(), version=_HIP2_FORMAT_VERSION,
+                    residual_offset=RESIDUAL_OFFSET_MAS, dispersion=FIXED_DISPERSION_MAS,
+                    recalibration=HIP2_RECALIBRATION)
+    fingerprint = sha256(path.read_bytes() + json.dumps(_plain(settings), sort_keys=True,
+                                                        allow_nan=False).encode()).hexdigest()
+    if cache_path.is_file():
+        try:
+            cached = _hip2_header(cache_path)
+            if cached is not None and cached.get('fingerprint') == fingerprint:
+                return load_hip2_iad(cache_path)
+        except (ValueError, OSError):
+            pass  # A stale/incomplete derived cache is rebuilt from the original.
+    data = load_hip2_iad(path, **options)
+    write_hip2_iad(cache_path, data, fingerprint=fingerprint)
+    return data
 
 
 def _design(scan_ra, scan_dec, parallax_factor, years, solution_type):
@@ -104,6 +247,8 @@ def _read_javatool(path, input_state):
         preamble = ''.join(stream.readline() for _ in range(5)).lower()
     if input_state == 'original' and 'recalibrated' in preamble:
         raise ValueError('Declare input_state="recalibrated" for a recalibrated Java Tool file')
+    if input_state == 'recalibrated' and 'recalibrated' not in preamble:
+        raise ValueError('Original Java Tool input conflicts with input_state="recalibrated"')
 
     header, raw = parser.parse(str(star_id), str(path.parent), error_inflate=False,
                                attempt_adhoc_rejection=True, reject_known=True)
@@ -152,7 +297,7 @@ def _read_hip2_input(path, input_state, reference, source, time_scale,
     else:
         if path.suffix.lower() != '.abs' or not source or not time_scale:
             raise ValueError('A prepared Hipparcos .abs file requires source and BJD time_scale')
-        scans = pd.read_csv(path, sep=r'\s+')
+        scans = pd.read_csv(path, sep=r'\s+', comment='#', float_precision='round_trip')
         provenance = {'importer': 'EMPEROR .abs (caller-declared repaired row associations)',
                       'epoch_conversion': 'supplied BJD; native EPOCH for astrometric design'}
     return scans, reference, source, time_scale, provenance
@@ -193,6 +338,7 @@ def _hip2_provenance(provenance, *, source, path, reference, reference_epoch,
     """Record the native reference and each fixed preparation correction."""
     provenance.update(source=str(source), path=str(path), reduction='Hip2_recalibrated',
                       frame=reference['frame'], solution_type=reference['solution_type'],
+                      original_reference=dict(reference),
                       reference_epoch=float(reference_epoch), input_time_scale=time_scale,
                       native_reference_epoch=float(reference['ref_epoch']),
                       native_reference_time_scale=reference_scale,
@@ -232,14 +378,21 @@ def _hip2_times(jd, reference_epoch, time_scale, reference_scale):
     return times, reference_epoch
 
 
-def load_hip2_iad(path, *, input_state='original', reference=None, source=None, time_scale=None,
+def load_hip2_iad(path, *, input_state=None, reference=None, source=None, time_scale=None,
                   published_error_scale=None, covariance=None, calibration=None,
-                  reference_extra_al=None):
+                  reference_extra_al=None, use_native_epochs=None):
     """Prepare Hip2 Java Tool or EMPEROR .abs data for the recalibrated IAD term.
 
     A normalised .abs file requires its actual IAD reference solution, a source
     description, and the time scale of its BJD column. The reference epoch
     shares that scale by default and may declare its own ``time_scale``.
+    A version-1 inline ``# astroemperor_hip2 `` header may supply these loader
+    options as ``{"version":1,"kind":"raw","loader":{...}}``. Explicit
+    arguments take precedence, except conflicting input states are rejected.
+    Without a declared state, inputs are original. Derived prepared products
+    carry their exact refitted reference path and are hydrated without refits.
+    ``use_native_epochs=True`` explicitly reconstructs dates from the native
+    Julian-year offsets and reference epoch for older calendar-year exports.
     Exports must have repaired Java Tool row associations. Nonpositive SRES
     rows are dropped.
     An optional covariance is in input row order, in mas², with diagonal equal
@@ -250,6 +403,32 @@ def load_hip2_iad(path, *, input_state='original', reference=None, source=None, 
     row order for .abs or accepted row order for Java Tool files.
     """
     path = Path(path)
+    options = dict(reference=reference, source=source, time_scale=time_scale,
+                   published_error_scale=published_error_scale, covariance=covariance,
+                   calibration=calibration, reference_extra_al=reference_extra_al,
+                   use_native_epochs=use_native_epochs)
+    header = _hip2_header(path) if path.suffix.lower() == '.abs' else None
+    if header is not None:
+        if header['kind'] == 'prepared':
+            return _prepared_hip2(path, header, input_state, options)
+        declared = header.get('loader')
+        if not isinstance(declared, Mapping) or set(declared) - (set(options) | {'input_state'}):
+            raise ValueError('Invalid inline Hipparcos loader options')
+        declared_state = declared.get('input_state')
+        if input_state is not None and declared_state is not None and input_state != declared_state:
+            raise ValueError('Hipparcos input_state conflicts with inline metadata')
+        input_state = input_state if input_state is not None else declared_state
+        options = {name: value if value is not None else declared.get(name)
+                   for name, value in options.items()}
+    input_state = input_state if input_state is not None else 'original'
+    reference, source, time_scale = (options[name] for name in ('reference', 'source', 'time_scale'))
+    published_error_scale, covariance = options['published_error_scale'], options['covariance']
+    calibration, reference_extra_al = options['calibration'], options['reference_extra_al']
+    use_native_epochs = options['use_native_epochs']
+    if use_native_epochs is not None and not isinstance(use_native_epochs, (bool, np.bool_)):
+        raise ValueError('use_native_epochs must be a boolean')
+    if isinstance(calibration, Mapping):
+        calibration = FrameCalibration(**calibration)
     if input_state not in ('original', 'recalibrated'):
         raise ValueError('Hipparcos IAD input_state must be original or recalibrated')
     if published_error_scale is not None and (input_state != 'original'
@@ -268,6 +447,10 @@ def load_hip2_iad(path, *, input_state='original', reference=None, source=None, 
     # A prepared file may have converted BJD separately from its native epoch.
     if path.suffix.lower() == '.d':
         reference_scale = 'tt'
+    if use_native_epochs:
+        jd = reference['ref_epoch'] + YEAR * years
+        time_scale = reference_scale
+        provenance['epoch_conversion'] = 'native EPOCH in Julian years from the declared reference epoch'
     times, reference_epoch = _hip2_times(jd, reference['ref_epoch'], time_scale, reference_scale)
 
     base = _hip2_covariance(sigma, covariance, kept, published_error_scale)
@@ -290,6 +473,7 @@ def load_hip2_iad(path, *, input_state='original', reference=None, source=None, 
         time_scale=time_scale, reference_scale=reference_scale, reference_vector=reference_vector,
         input_state=input_state, applied=applied, published_error_scale=published_error_scale,
         reference_extra_al=reference_extra_al, kept=kept)
+    provenance['native_epoch_reconstruction'] = bool(use_native_epochs)
     return EpochAstrometry(
         times=times, scan_ra=scan_ra, scan_dec=scan_dec, parallax_factor=parallax_factor,
         tangent_point=(reference['ra'], reference['dec']), observed=residual, covariance=base,

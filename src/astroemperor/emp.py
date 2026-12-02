@@ -35,10 +35,11 @@ from .block_repo import (AccelerationBlock, AstrometryJitterBlock,
                          SmartSetter, validate_joint_noise_parameter)
 from .emp_model  import ReddModel
 from .canvas import plot_GM_Estimator, plot_beta_density, plot_trace2, plot_KeplerianModel, super_plots, plot_histograms, plot_betas, plot_rates, plot_AstrometricModel, plot_corner_dfm, plot_hipparcos, plot_gdr4
+from .astrometry.astrometry_plotting import default_plot_options
 from .globals import _CORES, _PLATFORM_SYSTEM
 from .astrometry.joint_astrometry import companion_mass_and_axis, reference_state, validate_time_scale
 from .astrometry.astrometry_inputs import GOST_SELECTION, require_gost_files, resolve_joint_inputs
-from .controller.activity_workflow import ActivityWorkflow
+from .cloak.activity_workflow import ActivityWorkflow
 from .kernel_specs import supported_kernel
 from .astrometry.joint_astrometry import validate_astrometry_mode
 from .configuration import AstrometryLoadPlan, PlotSpecification, SamplerSetup
@@ -140,7 +141,7 @@ class emp_retainer(object):
         self.astrometry_iad_options = {}
         self.astrometry_reference = None  # 'gdr4'
         self.astrometry_orbit_limits = {'period': None, 'amplitude': None}
-        self.astrometry_mode = None  # automatic legacy selection; 'none' means Gaia DR4 only
+        self.astrometry_mode = None  # automatic selection; GDR4_ONLY explicitly omits Hipparcos
         self._hipparcos_compat = None
         self.joint_astrometry_inputs = {}
         self._automatic_joint_inputs = {}
@@ -1002,18 +1003,7 @@ class emp_painter(object):
                                      'nice_name':'Plotting Keplerian Models',
                                     }
 
-        self.plot_astrometric_model = {'figsize':(10, 8),
-                                       'line_width':2,
-                                       'ceil_step':0.5,
-                                       'label_fontsize':22,
-                                       'title_fontsize':12,
-                                       'tick_labelsize':18,
-                                       'major_tick_length':8,
-                                       'minor_tick_length':4,
-                                       'marker_size':8,
-                                       'scatter_size':20,
-                                       'legend_fs':14,
-                                       'fm_frame_lw':3,
+        self.plot_astrometric_model = {**default_plot_options(),
                                        'celerite':False,
                                        'fonts':fonts_kwargs,
                                        'name':'plot_astrometric_model',
@@ -1023,14 +1013,14 @@ class emp_painter(object):
 
         self.plot_hipparcos = {
             **self.plot_astrometric_model,
-            'figsize': (12, 5),
+            'binning': dict(self.plot_astrometric_model['binning']),
             'name': 'plot_hipparcos',
             'function': plot_hipparcos,
             'nice_name': 'Plotting Hipparcos IAD Model',
         }
         self.plot_gdr4 = {
             **self.plot_astrometric_model,
-            'figsize': (12, 5),
+            'binning': dict(self.plot_astrometric_model['binning']),
             'name': 'plot_gdr4',
             'function': plot_gdr4,
             'nice_name': 'Plotting GDR4 IAD Model',
@@ -1215,15 +1205,14 @@ class emp_painter(object):
         am = getattr(self.model, 'data_AM', None) or getattr(self, 'data_AM', None) or {}
         joint = am.get('joint_astrometry')
         if joint and name in ('plot_hipparcos', 'plot_gdr4', 'plot_astrometric_model'):
-            return name == ('plot_gdr4' if joint['mode'] == 'none' else 'plot_astrometric_model')
+            return name == ('plot_gdr4' if joint['mode'] == 'GDR4_ONLY' else 'plot_astrometric_model')
         iad = am.get('iad_sources', {})
         catalogues = am.get('catalog_sources', {})
         if name in ('plot_hipparcos', 'plot_gdr4'):
             source = 'HIPP2' if name == 'plot_hipparcos' else 'GDR4'
-            return source in iad and ('GDR4' in iad or not catalogues)
+            return source in iad
         if name == 'plot_astrometric_model':
-            # The existing template requires the complete Hipparcos + DR2/DR3
-            # catalogue workflow. Mission-specific IAD plots handle GDR4 modes.
+            # The combined legacy view requires Hipparcos plus both Gaia catalogues.
             if ('GDR4' in iad or 'HIPP2' not in iad
                     or not {'GDR2', 'GDR3'}.issubset(catalogues)):
                 return False
@@ -1598,6 +1587,9 @@ class emp_counsil(object):
         #self.clean_run()
 
         self.time_postprocess = time.time() - time_postprocess_init
+        if getattr(self, '_cloak_managed_run', False):
+            from .cloak.run_lifecycle import finish_cloak_run
+            finish_cloak_run(self)
 
 
     def _postprocess_setup(self):
@@ -2357,9 +2349,15 @@ class Simulation(emp_retainer, model_manager,
         """Load selected measurements and their astrometric reference metadata.
 
         ``astrometry_mode`` selects ``GOST`` (legacy Hip2 + Gaia DR2/DR3),
-        ``none`` (Gaia DR4 without Hipparcos), ``hip2_iad_recalibrated`` or
-        ``catalogue``. Joint inputs are discovered locally, with loader metadata
-        in ``AM/astrometry.json`` and optional prepared-object overrides in
+        ``GDR4_ONLY`` (Gaia DR4 without Hipparcos), ``GDR4_HIAD`` or
+        ``GDR4_HCAT``. Hipparcos IAD and its catalogue refit share the fixed
+        BMB23 recalibration. Joint inputs are discovered locally. In
+        ``GDR4_HCAT`` and ``GDR4_HIAD``, headerless Hip2 IAD is assumed to be
+        an HTOF export needing recalibration, with its native reference supplied by the
+        HIPP2 catalogue solution and times reconstructed from native epochs
+        at J1991.25 TT by default. Loader metadata remains optional for this
+        input, with explicit options in ``astrometry_iad_options['HIPP2']``
+        or ``AM/astrometry.json`` and prepared-object overrides in
         ``joint_astrometry_inputs``. Missing files identify the selected mode.
         ``rv_time_scale`` determines the orbital clock; native catalogue and
         reference/space-motion epochs retain their own timing conventions.
@@ -2435,11 +2433,14 @@ class Simulation(emp_retainer, model_manager,
             if not isinstance(self.hipparcos, dict) or set(self.hipparcos) != {'mode'}:
                 raise ValueError('hipparcos must contain one mode field; use astrometry_mode')
             legacy_mode = self.hipparcos['mode']
-            if selected_mode is not None and selected_mode != legacy_mode:
+            if (selected_mode is not None
+                    and validate_astrometry_mode(selected_mode, allow_gost=True)
+                    != (validate_astrometry_mode(legacy_mode, allow_gost=True)
+                        if legacy_mode is not None else None)):
                 raise ValueError('Conflicting astrometry_mode and deprecated hipparcos.mode')
             selected_mode = legacy_mode
         if selected_mode is not None:
-            validate_astrometry_mode(selected_mode, allow_gost=True)
+            selected_mode = validate_astrometry_mode(selected_mode, allow_gost=True)
         if self.blocks__ and (self._joint_settings or selected_mode is not None):
             raise ValueError('Use a new Simulation to load data after building a joint model')
         mode = None
@@ -2476,7 +2477,8 @@ class Simulation(emp_retainer, model_manager,
                 raise ValueError('astrometry_mode requires both RV and AM in include_data')
             mode = selected_mode
             datasets, resolved, automatic, anchor_metadata = resolve_joint_inputs(
-                directory, mode, supplied, supplied_reference, self.astrometry_solutions)
+                directory, mode, supplied, supplied_reference, self.astrometry_solutions,
+                self.astrometry_iad_options)
             anchor = reference_state(anchor_metadata)
             automatic_reference = anchor_metadata if supplied_reference is None else None
             include = ('RV',)
@@ -2491,6 +2493,7 @@ class Simulation(emp_retainer, model_manager,
 
     def _apply_astrometry_load_plan(self, plan, folder_name, wrapper):
         self.starname = folder_name
+        self.astrometry_mode = plan.selected_mode
         self.data_wrapper = wrapper
         self._joint_settings = None
         self.joint_astrometry_inputs = plan.inputs
@@ -2508,7 +2511,16 @@ class Simulation(emp_retainer, model_manager,
             self.nins__ = len(dw_labels)
 
         if self.instrument_names_RV is None:
-            self.instrument_names_RV = dw_labels
+            self.instrument_names_RV = []
+            prefix = str(self.starname) + '_'
+            for filename in dw_labels:
+                path = Path(filename)
+                label = filename
+                if path.suffix == '.vels' and path.stem.startswith(prefix):
+                    number, separator, tag = path.stem[len(prefix):].partition('_')
+                    if number.isdecimal() and separator and tag:
+                        label = tag
+                self.instrument_names_RV.append(label)
 
         self.my_data = self.data_wrapper.get_data__()
         self.my_data_common_t = self.data_wrapper['RV']['common_t']
@@ -2776,6 +2788,8 @@ class Simulation(emp_retainer, model_manager,
     def _prepare_run(self):
         if not (self.switch_RV or self.switch_AM):
             raise ValueError('No RV or astrometry measurements are enabled')
+        if getattr(self, '_cloak_managed_run', False):
+            self._cloak_run_finalizations = {}
         self.debug.debug_snapshot()
         self.debug(f'run  : begin | {time.time()-self.time_init}')
 

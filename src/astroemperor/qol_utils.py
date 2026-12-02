@@ -14,7 +14,9 @@ from tabulate import tabulate
 from .globals import _OS_ROOT, terminal_width
 from .astrometry.gaia_iad import export_gaia_iad, read_gaia_epoch_csv, read_gaia_iad_metadata
 from .astrometry.astrometry_geometry import validate_tangent_origin
-from .astrometry.catalogue_inputs import read_catalogue_table, gaia_reference_id
+from .astrometry.catalogue_inputs import (
+    read_catalogue_table, gaia_reference_id, newest_catalogue_reference,
+)
 from .globals import DAYS_PER_YEAR, MAS_PER_DEG
 
 
@@ -227,7 +229,7 @@ class DataWrapper(object):
 
     def _mk_RV_diagnostics(self):
         """Preserve raw activity data outside the positional fitting frame."""
-        from .controller.activity_inputs import read_activity_rv
+        from .cloak.activity_inputs import read_activity_rv
 
         m = self['RV']
         m['diagnostics'] = []
@@ -320,6 +322,7 @@ class DataWrapper(object):
         loaded.append(filename)
         frame = pd.read_csv(os.path.join(m['PATH'], filename),
                             sep=r'\s+' if whitespace else ',',
+                            comment='#',
                             dtype={'ID': str, 'source_id': str}
                             if identifier in ('hipgaia.hg123', 'catalogue.hg234') else None)
         frame.columns = frame.columns.astype(str).str.strip()
@@ -338,7 +341,7 @@ class DataWrapper(object):
         if selection is None:
             has_gdr4 = bool(inventory.get(gdr4_identifier))
             selection = {
-                'hipp2_iad': bool(inventory.get('hip2.abs')),
+                'hipp2_iad': bool(inventory.get('hip2.abs') or inventory.get('hip2r.abs')),
                 'gdr4_iad': has_gdr4,
                 'catalogues': self.GAIA_CATALOGUES if not has_gdr4 and inventory.get('gost.csv') else (),
             }
@@ -408,9 +411,10 @@ class DataWrapper(object):
         need_table = bool(selection['catalogues']) or bool(required - set(solutions)) or need_anchor
         # A present hg234 table owns the default reference even when the
         # selected measurements still use older catalogue solutions.
-        preferred = bool(inventory.get('catalogue.hg234'))
+        preferred = bool(inventory.get('hipgaia.catalogues') or inventory.get('catalogue.hg234'))
         need_table = need_table or (anchor is None and preferred)
-        identifier = 'catalogue.hg234' if preferred else 'hipgaia.hg123'
+        identifier = next((name for name in ('hipgaia.catalogues', 'catalogue.hg234', 'hipgaia.hg123')
+                           if inventory.get(name)), 'hipgaia.catalogues')
         if need_table and inventory.get(identifier):
             files = inventory[identifier]
             if len(files) != 1:
@@ -425,8 +429,9 @@ class DataWrapper(object):
             for name, row in zip(names, frame.to_dict('records')):
                 if name not in solutions:
                     solutions[name] = row
-            if anchor is None and preferred:
-                anchor = 'GDR4'
+        if anchor is None:
+            anchor = newest_catalogue_reference(solutions, include_hipparcos=True)
+            if anchor is not None:
                 required.add(anchor)
 
         return solutions, anchor, required
@@ -472,8 +477,12 @@ class DataWrapper(object):
         m = self['AM']
         for name, key, identifier in (('HIPP2', 'df_hipp', 'hip2.abs'), ('GDR4', 'df_gdr4', 'gdr4.abs')):
             if (name == 'HIPP2' and m['AM_hipp']) or (name == 'GDR4' and m['AM_gdr4']):
+                if name == 'HIPP2' and not inventory.get(identifier):
+                    identifier = 'hip2r.abs'
                 if name != 'GDR4' or gdr4_identifier != 'gdr4.csv':
                     m[key] = self._load_am_table(inventory, loaded, identifier)
+                if name == 'HIPP2':
+                    m['hipp_input_path'] = os.path.join(m['PATH'], inventory[identifier][0])
         if m['AM_gdr4'] and m.get('gdr4_preparation'):
             # Earlier Gaia release IDs are not a DR4 crossmatch, even when the
             # integers happen to agree. Only DR4 metadata or an explicit
@@ -500,7 +509,7 @@ class DataWrapper(object):
     @staticmethod
     def _validate_gaia_source(preparation, reference, reference_name=None):
         source_id = preparation.get('source_id')
-        reference_id = gaia_reference_id(reference, reference_name)
+        reference_id = gaia_reference_id(reference, reference_name, require_older_association=False)
         if source_id is not None and reference_id is not None:
             if reference_id != int(source_id):
                 raise ValueError('Gaia CSV source_id ' + str(source_id)
@@ -598,28 +607,77 @@ class DataWrapper(object):
         indices = [m['catalog_rows'][cat] for cat in m['cats']]
         frame = m['df_hg123'].iloc[indices][list(self.ASTROMETRY_KEYS)].astype(float).copy()
         anchor = m['fit_reference']
-        # Retain the legacy two-catalogue tangent convention for existing runs.
-        # A lone catalogue uses the fit-reference declination.
-        legacy_projection = m['catalogue_identifier'] != 'catalogue.hg234' and len(frame) > 1
-        dec = frame['dec'].iloc[0] if legacy_projection else anchor['dec']
+        dec = anchor['dec']
         m['projection_reference'] = dict(anchor, tangent_dec=float(dec))
         frame['ra'] = (frame['ra'] - anchor['ra']) * np.cos(np.deg2rad(dec)) * MAS_PER_DEG
         frame['dec'] = (frame['dec'] - anchor['dec']) * MAS_PER_DEG
         frame.rename(columns={'ra': 'dra', 'dec': 'ddec'}, inplace=True)
         m['df_astro'] = frame.reset_index(drop=True)
         for index, cat in enumerate(m['cats']):
-            row = m['df_hg123'].iloc[m['catalog_rows'][cat]]
+            solution = m['reference_solutions'][cat]
             m['catalog_sources'][cat] = {
                 'observed': m['df_astro'].iloc[index].to_numpy(dtype=float),
-                'solution': self._am_solution(cat, row.to_dict()),
-                'epoch': float(row['ref_epoch']),
+                'solution': dict(solution),
+                'epoch': float(solution['ref_epoch']),
                 'row': index,
             }
-            m[f'AM_{cat}_ref_ep'] = float(row['ref_epoch'])
+            m[f'AM_{cat}_ref_ep'] = float(solution['ref_epoch'])
 
 
     def astrometry_hipp(self):
+        from .astrometry.astrometry_inputs import _load_hipparcos_iad_input
+        from .astrometry.joint_hipparcos import _hip2_header
+
+        m = self['AM']
+        path = Path(m['hipp_input_path'])
+        options = {'path': path.name}
+        explicit = self.astrometry_iad_options.get('HIPP2', {})
+        # New EMPRESS inputs carry the original/recalibrated state and native
+        # timing inline. Older files must declare those conventions explicitly.
+        if _hip2_header(path) is None:
+            missing = {'source', 'time_scale', 'input_state'} - set(explicit)
+            if missing:
+                raise ValueError('Headerless Hipparcos input requires astrometry_iad_options["HIPP2"] '
+                                 'metadata ' + ', '.join(sorted(missing)))
+            native = m['reference_solutions']['HIPP2']
+            reference = {name: native[name] for name in (
+                'ra', 'dec', 'parallax', 'pmra', 'pmdec', 'ref_epoch', 'frame',
+                'solution_type', 'accra', 'accdec', 'jerkra', 'jerkdec', 'time_scale')
+                         if name in native}
+            reference.setdefault('frame', 'Hipparcos-2')
+            reference.setdefault('solution_type', 5)
+            options['reference'] = reference
+        for name in ('reference', 'source', 'time_scale', 'input_state',
+                     'published_error_scale', 'covariance', 'calibration', 'reference_extra_al',
+                     'use_native_epochs'):
+            if name in explicit:
+                options[name] = explicit[name]
+        epochs = _load_hipparcos_iad_input(path.parent, 'GOST', {'hipparcos': options})
+        if epochs.covariance.ndim != 1 or epochs.calibration is not None:
+            raise ValueError('Legacy Hipparcos requires diagonal epoch covariance without external calibration')
+        reference = dict(epochs.provenance.get('original_reference',
+                                              m['reference_solutions']['HIPP2']))
+        reference.update(ra=epochs.tangent_point[0], dec=epochs.tangent_point[1],
+                         ref_epoch=epochs.provenance['reference_epoch'])
+        years = epochs.metadata['native_years']
+        original_path = (epochs.scan_ra * years * reference['pmra']
+                         + epochs.scan_dec * years * reference['pmdec']
+                         + epochs.parallax_factor * reference['parallax'])
+        # Express the exact recalibrated observations against the legacy
+        # native tangent/reference; do not drop the refit's position offsets.
+        m['df_hipp'] = pd.DataFrame({
+            'BJD': epochs.times, 'EPOCH': years, 'PARF': epochs.parallax_factor,
+            'CPSI': epochs.scan_ra, 'SPSI': epochs.scan_dec,
+            'RES': epochs.observed + epochs.reference_al - original_path,
+            'SRES': np.sqrt(epochs.covariance),
+        })
+        if epochs.transit_id is not None:
+            m['df_hipp']['IORB'] = epochs.transit_id
+        m['reference_solutions']['HIPP2'] = reference
+        m['hipparcos_preparation'] = epochs
         self._astrometry_iad('HIPP2', 'df_hipp')
+        m['iad_sources']['HIPP2'].update(time_scale='tcb', provenance=epochs.provenance,
+                                        epoch_origin=epochs.provenance['reference_epoch'])
 
     def astrometry_gdr4_iad(self):
         self._astrometry_iad('GDR4', 'df_gdr4')
