@@ -1,0 +1,584 @@
+Documentation cleanup inventory — 2026-11-26
+
+Scope: files under docs/. Every candidate below is retained for manual review.
+Unused means unused by the published documentation; scratch notebooks may use some datasets.
+Package source, tests, repository README.md, TODO.md, and ignored files outside docs/ are outside this cleanup.
+docs/requirements.in and docs/requirements.txt are retained build inputs, excluded from publication.
+The deferred HIP64426 development example requires tests/datafiles/HIP64426/. Keep those fixtures for future HG4 work.
+
+Unused non-Markdown files retained: 550
+
+001. docs/pastable — Unreferenced copy/paste notes
+002. docs/tutorials/05_joint_gaia_dr4.ipynb — Deferred Gaia DR4 development example; explicitly excluded; retain for the future HG4 tutorial
+003. docs/tutorials/06_rv_mini.ipynb — Scratch notebook; excluded from navigation and publication
+004. docs/tutorials/07_am_mini.ipynb — Scratch notebook; excluded from navigation and publication
+005. docs/tutorials/08_acceltest.ipynb — Scratch notebook; excluded from navigation and publication
+006. docs/tutorials/arviz-test.png — Image not referenced by a published page or notebook
+007. docs/tutorials/datafiles/GJ876/RV/GJ876_1_LICK.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+008. docs/tutorials/datafiles/GJ876/RV/GJ876_2_KECK.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+009. docs/tutorials/datafiles/GJ876/RV/GJ876_2_KECKOLD.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+010. docs/tutorials/datafiles/GJ876/RV/GJ876_3_KECKNEW.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+011. docs/tutorials/datafiles/GJ876/RV/GJ876_4_HARPS.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+012. docs/tutorials/datafiles/GJ876/RV/GJ876_5_APF.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+013. docs/tutorials/datafiles/GJ876/RV/GJ876_6_PFS.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+014. docs/tutorials/datafiles/GJ876/RV/GJ876_7_CARMENES.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+015. docs/tutorials/datafiles/HD55693/RV/HD55693_1_TERRA_select.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+016. docs/tutorials/datafiles/HD55693/RV/HD55693_2_PFS.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+017. docs/tutorials/datafiles/HD55693/RV/HD55693_3_TERRA2_select.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+018. docs/tutorials/datafiles/HIP21850/AM/HIP21850_gost.csv — Dataset not read by the four published tutorials; may support scratch notebooks
+019. docs/tutorials/datafiles/HIP21850/AM/HIP21850_hip2.abs — Dataset not read by the four published tutorials; may support scratch notebooks
+020. docs/tutorials/datafiles/HIP21850/AM/HIP21850_hipgaia.hg123 — Dataset not read by the four published tutorials; may support scratch notebooks
+021. docs/tutorials/datafiles/HIP21850/RV/HIP21850_1_AAT.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+022. docs/tutorials/datafiles/HIP21850/RV/HIP21850_2_HARPS1.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+023. docs/tutorials/datafiles/HIP21850/RV/HIP21850_3_HARPS2.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+024. docs/tutorials/datafiles/HIP21850/RV/HIP21850_4_HARPS3.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+025. docs/tutorials/datafiles/acceltest/RV/acceltest_1_ord1.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+026. docs/tutorials/datafiles/acceltest/acceltest_2_acc2.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+027. docs/tutorials/datafiles/acceltest/acceltest_3_acc12.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+028. docs/tutorials/datafiles/acceltest/acceltest_synth.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+029. docs/tutorials/datafiles/synth/RV/synth_ins1_2k_offset100.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+030. docs/tutorials/datafiles/synth/RV/synth_ins2_2k_offset100.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+031. docs/tutorials/datafiles/synth/synth_ins1_2k.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+032. docs/tutorials/datafiles/synth/synth_ins1_2k_moav.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+033. docs/tutorials/datafiles/synth/synth_ins2_2k.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+034. docs/tutorials/datafiles/synth/synth_kepler.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+035. docs/tutorials/datafiles/synth/synth_kepler_o50_j10.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+036. docs/tutorials/datafiles/synth/synth_kepler_offs.vels — Dataset not read by the four published tutorials; may support scratch notebooks
+037. docs/tutorials/datalogs/.DS_Store — Generated run output; excluded from publication
+038. docs/tutorials/datalogs/51Peg/run_1/k0/best_fit.dat — Generated run output; excluded from publication
+039. docs/tutorials/datalogs/51Peg/run_1/k0/log_1_51Peg.dat — Generated run output; excluded from publication
+040. docs/tutorials/datalogs/51Peg/run_1/k0/plots/GMEstimates/0 Offset 1.png — Generated run output; excluded from publication
+041. docs/tutorials/datalogs/51Peg/run_1/k0/plots/GMEstimates/1 Jitter 1.png — Generated run output; excluded from publication
+042. docs/tutorials/datalogs/51Peg/run_1/k0/plots/arviz/corner JitterBlock.png — Generated run output; excluded from publication
+043. docs/tutorials/datalogs/51Peg/run_1/k0/plots/arviz/corner OffsetBlock.png — Generated run output; excluded from publication
+044. docs/tutorials/datalogs/51Peg/run_1/k0/plots/betas/beta_ladder.png — Generated run output; excluded from publication
+045. docs/tutorials/datalogs/51Peg/run_1/k0/plots/betas/density.png — Generated run output; excluded from publication
+046. docs/tutorials/datalogs/51Peg/run_1/k0/plots/betas/rates.png — Generated run output; excluded from publication
+047. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/0_temp/JitterBlock.png — Generated run output; excluded from publication
+048. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+049. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/1_temp/JitterBlock.png — Generated run output; excluded from publication
+050. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/1_temp/OffsetBlock.png — Generated run output; excluded from publication
+051. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/2_temp/JitterBlock.png — Generated run output; excluded from publication
+052. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/2_temp/OffsetBlock.png — Generated run output; excluded from publication
+053. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/3_temp/JitterBlock.png — Generated run output; excluded from publication
+054. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/3_temp/OffsetBlock.png — Generated run output; excluded from publication
+055. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/4_temp/JitterBlock.png — Generated run output; excluded from publication
+056. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/4_temp/OffsetBlock.png — Generated run output; excluded from publication
+057. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/5_temp/JitterBlock.png — Generated run output; excluded from publication
+058. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/5_temp/OffsetBlock.png — Generated run output; excluded from publication
+059. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/6_temp/JitterBlock.png — Generated run output; excluded from publication
+060. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/6_temp/OffsetBlock.png — Generated run output; excluded from publication
+061. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/7_temp/JitterBlock.png — Generated run output; excluded from publication
+062. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/7_temp/OffsetBlock.png — Generated run output; excluded from publication
+063. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/8_temp/JitterBlock.png — Generated run output; excluded from publication
+064. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/8_temp/OffsetBlock.png — Generated run output; excluded from publication
+065. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/9_temp/JitterBlock.png — Generated run output; excluded from publication
+066. docs/tutorials/datalogs/51Peg/run_1/k0/plots/histograms/9_temp/OffsetBlock.png — Generated run output; excluded from publication
+067. docs/tutorials/datalogs/51Peg/run_1/k0/plots/models/KeplerianModel.png — Generated run output; excluded from publication
+068. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/chains/0_temp/JitterBlock.png — Generated run output; excluded from publication
+069. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/chains/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+070. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/chains/2_temp/JitterBlock.png — Generated run output; excluded from publication
+071. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/chains/2_temp/OffsetBlock.png — Generated run output; excluded from publication
+072. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/chains/6_temp/JitterBlock.png — Generated run output; excluded from publication
+073. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/chains/6_temp/OffsetBlock.png — Generated run output; excluded from publication
+074. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/gaussian/0_temp/JitterBlock.png — Generated run output; excluded from publication
+075. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/gaussian/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+076. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/gaussian/2_temp/JitterBlock.png — Generated run output; excluded from publication
+077. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/gaussian/2_temp/OffsetBlock.png — Generated run output; excluded from publication
+078. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/gaussian/6_temp/JitterBlock.png — Generated run output; excluded from publication
+079. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/gaussian/6_temp/OffsetBlock.png — Generated run output; excluded from publication
+080. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/hexbin/0_temp/JitterBlock.png — Generated run output; excluded from publication
+081. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/hexbin/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+082. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/hexbin/2_temp/JitterBlock.png — Generated run output; excluded from publication
+083. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/hexbin/2_temp/OffsetBlock.png — Generated run output; excluded from publication
+084. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/hexbin/6_temp/JitterBlock.png — Generated run output; excluded from publication
+085. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/hexbin/6_temp/OffsetBlock.png — Generated run output; excluded from publication
+086. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/scatter/0_temp/JitterBlock.png — Generated run output; excluded from publication
+087. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/scatter/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+088. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/scatter/2_temp/JitterBlock.png — Generated run output; excluded from publication
+089. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/scatter/2_temp/OffsetBlock.png — Generated run output; excluded from publication
+090. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/scatter/6_temp/JitterBlock.png — Generated run output; excluded from publication
+091. docs/tutorials/datalogs/51Peg/run_1/k0/plots/posteriors/scatter/6_temp/OffsetBlock.png — Generated run output; excluded from publication
+092. docs/tutorials/datalogs/51Peg/run_1/k0/restore/backends/51Peg_run_1.h5 — Generated run output; excluded from publication
+093. docs/tutorials/datalogs/51Peg/run_1/k0/restore/backends/51Peg_run_1_0.h5 — Generated run output; excluded from publication
+094. docs/tutorials/datalogs/51Peg/run_1/k0/restore/backends/51Peg_run_1_1.h5 — Generated run output; excluded from publication
+095. docs/tutorials/datalogs/51Peg/run_1/k0/restore/backends/51Peg_run_1_2.h5 — Generated run output; excluded from publication
+096. docs/tutorials/datalogs/51Peg/run_1/k0/restore/backends/51Peg_run_1_3.h5 — Generated run output; excluded from publication
+097. docs/tutorials/datalogs/51Peg/run_1/k0/restore/backends/51Peg_run_1_4.h5 — Generated run output; excluded from publication
+098. docs/tutorials/datalogs/51Peg/run_1/k0/restore/backends/51Peg_run_1_5.h5 — Generated run output; excluded from publication
+099. docs/tutorials/datalogs/51Peg/run_1/k0/restore/backends/51Peg_run_1_6.h5 — Generated run output; excluded from publication
+100. docs/tutorials/datalogs/51Peg/run_1/k0/restore/backends/51Peg_run_1_7.h5 — Generated run output; excluded from publication
+101. docs/tutorials/datalogs/51Peg/run_1/k0/restore/backends/51Peg_run_1_8.h5 — Generated run output; excluded from publication
+102. docs/tutorials/datalogs/51Peg/run_1/k0/restore/backends/51Peg_run_1_9.h5 — Generated run output; excluded from publication
+103. docs/tutorials/datalogs/51Peg/run_1/k0/restore/residuals.dat — Generated run output; excluded from publication
+104. docs/tutorials/datalogs/51Peg/run_1/k0/tables/chain_summary.dat — Generated run output; excluded from publication
+105. docs/tutorials/datalogs/51Peg/run_1/k0/tables/param_minimal.dat — Generated run output; excluded from publication
+106. docs/tutorials/datalogs/51Peg/run_1/k0/tables/stats.dat — Generated run output; excluded from publication
+107. docs/tutorials/datalogs/51Peg/run_1/k0/tables/stats.tex — Generated run output; excluded from publication
+108. docs/tutorials/datalogs/51Peg/run_1/k0/tables/values.tex — Generated run output; excluded from publication
+109. docs/tutorials/datalogs/51Peg/run_1/k0/temp/__pycache__/temp_AllKep.cpython-314.pyc — Generated run output; excluded from publication
+110. docs/tutorials/datalogs/51Peg/run_1/k0/temp/__pycache__/temp_cont_AllKep.cpython-314.pyc — Generated run output; excluded from publication
+111. docs/tutorials/datalogs/51Peg/run_1/k0/temp/__pycache__/temp_full_model.cpython-314.pyc — Generated run output; excluded from publication
+112. docs/tutorials/datalogs/51Peg/run_1/k0/temp/temp_AllKep.py — Generated run output; excluded from publication
+113. docs/tutorials/datalogs/51Peg/run_1/k0/temp/temp_cont_AllKep.py — Generated run output; excluded from publication
+114. docs/tutorials/datalogs/51Peg/run_1/k0/temp/temp_data.csv — Generated run output; excluded from publication
+115. docs/tutorials/datalogs/51Peg/run_1/k0/temp/temp_dataAllKep.csv — Generated run output; excluded from publication
+116. docs/tutorials/datalogs/51Peg/run_1/k0/temp/temp_datacont_AllKep.csv — Generated run output; excluded from publication
+117. docs/tutorials/datalogs/51Peg/run_1/k0/temp/temp_datafull_model.csv — Generated run output; excluded from publication
+118. docs/tutorials/datalogs/51Peg/run_1/k0/temp/temp_full_model.py — Generated run output; excluded from publication
+119. docs/tutorials/datalogs/51Peg/run_1/k0/temp/temp_model_0.py — Generated run output; excluded from publication
+120. docs/tutorials/datalogs/51Peg/run_1/k0/temp/temp_model_0AllKep.py — Generated run output; excluded from publication
+121. docs/tutorials/datalogs/51Peg/run_1/k0/temp/temp_model_0cont_AllKep.py — Generated run output; excluded from publication
+122. docs/tutorials/datalogs/51Peg/run_1/k0/temp/temp_model_0full_model.py — Generated run output; excluded from publication
+123. docs/tutorials/datalogs/51Peg/run_1/k0/temp/temp_script_51Peg_run_1.py — Generated run output; excluded from publication
+124. docs/tutorials/datalogs/51Peg/run_1/k1/best_fit.dat — Generated run output; excluded from publication
+125. docs/tutorials/datalogs/51Peg/run_1/k1/log_1_51Peg.dat — Generated run output; excluded from publication
+126. docs/tutorials/datalogs/51Peg/run_1/k1/plots/GMEstimates/0 Amplitude 1.png — Generated run output; excluded from publication
+127. docs/tutorials/datalogs/51Peg/run_1/k1/plots/GMEstimates/0 Ecc_cos 1.png — Generated run output; excluded from publication
+128. docs/tutorials/datalogs/51Peg/run_1/k1/plots/GMEstimates/0 Ecc_sin 1.png — Generated run output; excluded from publication
+129. docs/tutorials/datalogs/51Peg/run_1/k1/plots/GMEstimates/0 Mₘᵢₙ₁.png — Generated run output; excluded from publication
+130. docs/tutorials/datalogs/51Peg/run_1/k1/plots/GMEstimates/0 Period 1.png — Generated run output; excluded from publication
+131. docs/tutorials/datalogs/51Peg/run_1/k1/plots/GMEstimates/0 Phase 1.png — Generated run output; excluded from publication
+132. docs/tutorials/datalogs/51Peg/run_1/k1/plots/GMEstimates/0 a₁.png — Generated run output; excluded from publication
+133. docs/tutorials/datalogs/51Peg/run_1/k1/plots/GMEstimates/0 e₁.png — Generated run output; excluded from publication
+134. docs/tutorials/datalogs/51Peg/run_1/k1/plots/GMEstimates/0 ω₁.png — Generated run output; excluded from publication
+135. docs/tutorials/datalogs/51Peg/run_1/k1/plots/GMEstimates/1 Offset 1.png — Generated run output; excluded from publication
+136. docs/tutorials/datalogs/51Peg/run_1/k1/plots/GMEstimates/2 Jitter 1.png — Generated run output; excluded from publication
+137. docs/tutorials/datalogs/51Peg/run_1/k1/plots/arviz/corner JitterBlock.png — Generated run output; excluded from publication
+138. docs/tutorials/datalogs/51Peg/run_1/k1/plots/arviz/corner KeplerianBlock 1.png — Generated run output; excluded from publication
+139. docs/tutorials/datalogs/51Peg/run_1/k1/plots/arviz/corner OffsetBlock.png — Generated run output; excluded from publication
+140. docs/tutorials/datalogs/51Peg/run_1/k1/plots/betas/beta_ladder.png — Generated run output; excluded from publication
+141. docs/tutorials/datalogs/51Peg/run_1/k1/plots/betas/density.png — Generated run output; excluded from publication
+142. docs/tutorials/datalogs/51Peg/run_1/k1/plots/betas/rates.png — Generated run output; excluded from publication
+143. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/0_temp/JitterBlock.png — Generated run output; excluded from publication
+144. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/0_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+145. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+146. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/1_temp/JitterBlock.png — Generated run output; excluded from publication
+147. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/1_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+148. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/1_temp/OffsetBlock.png — Generated run output; excluded from publication
+149. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/2_temp/JitterBlock.png — Generated run output; excluded from publication
+150. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/2_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+151. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/2_temp/OffsetBlock.png — Generated run output; excluded from publication
+152. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/3_temp/JitterBlock.png — Generated run output; excluded from publication
+153. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/3_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+154. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/3_temp/OffsetBlock.png — Generated run output; excluded from publication
+155. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/4_temp/JitterBlock.png — Generated run output; excluded from publication
+156. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/4_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+157. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/4_temp/OffsetBlock.png — Generated run output; excluded from publication
+158. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/5_temp/JitterBlock.png — Generated run output; excluded from publication
+159. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/5_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+160. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/5_temp/OffsetBlock.png — Generated run output; excluded from publication
+161. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/6_temp/JitterBlock.png — Generated run output; excluded from publication
+162. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/6_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+163. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/6_temp/OffsetBlock.png — Generated run output; excluded from publication
+164. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/7_temp/JitterBlock.png — Generated run output; excluded from publication
+165. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/7_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+166. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/7_temp/OffsetBlock.png — Generated run output; excluded from publication
+167. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/8_temp/JitterBlock.png — Generated run output; excluded from publication
+168. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/8_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+169. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/8_temp/OffsetBlock.png — Generated run output; excluded from publication
+170. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/9_temp/JitterBlock.png — Generated run output; excluded from publication
+171. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/9_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+172. docs/tutorials/datalogs/51Peg/run_1/k1/plots/histograms/9_temp/OffsetBlock.png — Generated run output; excluded from publication
+173. docs/tutorials/datalogs/51Peg/run_1/k1/plots/models/KeplerianBlock_1.png — Generated run output; excluded from publication
+174. docs/tutorials/datalogs/51Peg/run_1/k1/plots/models/KeplerianModel.png — Generated run output; excluded from publication
+175. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/chains/0_temp/JitterBlock.png — Generated run output; excluded from publication
+176. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/chains/0_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+177. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/chains/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+178. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/chains/2_temp/JitterBlock.png — Generated run output; excluded from publication
+179. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/chains/2_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+180. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/chains/2_temp/OffsetBlock.png — Generated run output; excluded from publication
+181. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/chains/6_temp/JitterBlock.png — Generated run output; excluded from publication
+182. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/chains/6_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+183. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/chains/6_temp/OffsetBlock.png — Generated run output; excluded from publication
+184. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/gaussian/0_temp/JitterBlock.png — Generated run output; excluded from publication
+185. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/gaussian/0_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+186. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/gaussian/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+187. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/gaussian/2_temp/JitterBlock.png — Generated run output; excluded from publication
+188. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/gaussian/2_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+189. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/gaussian/2_temp/OffsetBlock.png — Generated run output; excluded from publication
+190. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/gaussian/6_temp/JitterBlock.png — Generated run output; excluded from publication
+191. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/gaussian/6_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+192. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/gaussian/6_temp/OffsetBlock.png — Generated run output; excluded from publication
+193. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/hexbin/0_temp/JitterBlock.png — Generated run output; excluded from publication
+194. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/hexbin/0_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+195. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/hexbin/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+196. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/hexbin/2_temp/JitterBlock.png — Generated run output; excluded from publication
+197. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/hexbin/2_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+198. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/hexbin/2_temp/OffsetBlock.png — Generated run output; excluded from publication
+199. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/hexbin/6_temp/JitterBlock.png — Generated run output; excluded from publication
+200. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/hexbin/6_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+201. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/hexbin/6_temp/OffsetBlock.png — Generated run output; excluded from publication
+202. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/scatter/0_temp/JitterBlock.png — Generated run output; excluded from publication
+203. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/scatter/0_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+204. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/scatter/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+205. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/scatter/2_temp/JitterBlock.png — Generated run output; excluded from publication
+206. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/scatter/2_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+207. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/scatter/2_temp/OffsetBlock.png — Generated run output; excluded from publication
+208. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/scatter/6_temp/JitterBlock.png — Generated run output; excluded from publication
+209. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/scatter/6_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+210. docs/tutorials/datalogs/51Peg/run_1/k1/plots/posteriors/scatter/6_temp/OffsetBlock.png — Generated run output; excluded from publication
+211. docs/tutorials/datalogs/51Peg/run_1/k1/restore/backends/51Peg_run_1.h5 — Generated run output; excluded from publication
+212. docs/tutorials/datalogs/51Peg/run_1/k1/restore/backends/51Peg_run_1_0.h5 — Generated run output; excluded from publication
+213. docs/tutorials/datalogs/51Peg/run_1/k1/restore/backends/51Peg_run_1_1.h5 — Generated run output; excluded from publication
+214. docs/tutorials/datalogs/51Peg/run_1/k1/restore/backends/51Peg_run_1_2.h5 — Generated run output; excluded from publication
+215. docs/tutorials/datalogs/51Peg/run_1/k1/restore/backends/51Peg_run_1_3.h5 — Generated run output; excluded from publication
+216. docs/tutorials/datalogs/51Peg/run_1/k1/restore/backends/51Peg_run_1_4.h5 — Generated run output; excluded from publication
+217. docs/tutorials/datalogs/51Peg/run_1/k1/restore/backends/51Peg_run_1_5.h5 — Generated run output; excluded from publication
+218. docs/tutorials/datalogs/51Peg/run_1/k1/restore/backends/51Peg_run_1_6.h5 — Generated run output; excluded from publication
+219. docs/tutorials/datalogs/51Peg/run_1/k1/restore/backends/51Peg_run_1_7.h5 — Generated run output; excluded from publication
+220. docs/tutorials/datalogs/51Peg/run_1/k1/restore/backends/51Peg_run_1_8.h5 — Generated run output; excluded from publication
+221. docs/tutorials/datalogs/51Peg/run_1/k1/restore/backends/51Peg_run_1_9.h5 — Generated run output; excluded from publication
+222. docs/tutorials/datalogs/51Peg/run_1/k1/restore/residuals.dat — Generated run output; excluded from publication
+223. docs/tutorials/datalogs/51Peg/run_1/k1/tables/chain_summary.dat — Generated run output; excluded from publication
+224. docs/tutorials/datalogs/51Peg/run_1/k1/tables/param_minimal.dat — Generated run output; excluded from publication
+225. docs/tutorials/datalogs/51Peg/run_1/k1/tables/stats.dat — Generated run output; excluded from publication
+226. docs/tutorials/datalogs/51Peg/run_1/k1/tables/stats.tex — Generated run output; excluded from publication
+227. docs/tutorials/datalogs/51Peg/run_1/k1/tables/values.tex — Generated run output; excluded from publication
+228. docs/tutorials/datalogs/51Peg/run_1/k1/temp/__pycache__/temp_AllKep.cpython-314.pyc — Generated run output; excluded from publication
+229. docs/tutorials/datalogs/51Peg/run_1/k1/temp/__pycache__/temp_FoldKep01.cpython-314.pyc — Generated run output; excluded from publication
+230. docs/tutorials/datalogs/51Peg/run_1/k1/temp/__pycache__/temp_cont_AllKep.cpython-314.pyc — Generated run output; excluded from publication
+231. docs/tutorials/datalogs/51Peg/run_1/k1/temp/__pycache__/temp_cont_FoldKep01.cpython-314.pyc — Generated run output; excluded from publication
+232. docs/tutorials/datalogs/51Peg/run_1/k1/temp/__pycache__/temp_full_model.cpython-314.pyc — Generated run output; excluded from publication
+233. docs/tutorials/datalogs/51Peg/run_1/k1/temp/temp_AllKep.py — Generated run output; excluded from publication
+234. docs/tutorials/datalogs/51Peg/run_1/k1/temp/temp_FoldKep01.py — Generated run output; excluded from publication
+235. docs/tutorials/datalogs/51Peg/run_1/k1/temp/temp_cont_AllKep.py — Generated run output; excluded from publication
+236. docs/tutorials/datalogs/51Peg/run_1/k1/temp/temp_cont_FoldKep01.py — Generated run output; excluded from publication
+237. docs/tutorials/datalogs/51Peg/run_1/k1/temp/temp_data.csv — Generated run output; excluded from publication
+238. docs/tutorials/datalogs/51Peg/run_1/k1/temp/temp_dataAllKep.csv — Generated run output; excluded from publication
+239. docs/tutorials/datalogs/51Peg/run_1/k1/temp/temp_dataFoldKep01.csv — Generated run output; excluded from publication
+240. docs/tutorials/datalogs/51Peg/run_1/k1/temp/temp_datacont_AllKep.csv — Generated run output; excluded from publication
+241. docs/tutorials/datalogs/51Peg/run_1/k1/temp/temp_datacont_FoldKep01.csv — Generated run output; excluded from publication
+242. docs/tutorials/datalogs/51Peg/run_1/k1/temp/temp_datafull_model.csv — Generated run output; excluded from publication
+243. docs/tutorials/datalogs/51Peg/run_1/k1/temp/temp_full_model.py — Generated run output; excluded from publication
+244. docs/tutorials/datalogs/51Peg/run_1/k1/temp/temp_model_0.py — Generated run output; excluded from publication
+245. docs/tutorials/datalogs/51Peg/run_1/k1/temp/temp_model_0AllKep.py — Generated run output; excluded from publication
+246. docs/tutorials/datalogs/51Peg/run_1/k1/temp/temp_model_0FoldKep01.py — Generated run output; excluded from publication
+247. docs/tutorials/datalogs/51Peg/run_1/k1/temp/temp_model_0cont_AllKep.py — Generated run output; excluded from publication
+248. docs/tutorials/datalogs/51Peg/run_1/k1/temp/temp_model_0cont_FoldKep01.py — Generated run output; excluded from publication
+249. docs/tutorials/datalogs/51Peg/run_1/k1/temp/temp_model_0full_model.py — Generated run output; excluded from publication
+250. docs/tutorials/datalogs/51Peg/run_1/k1/temp/temp_script_51Peg_run_1.py — Generated run output; excluded from publication
+251. docs/tutorials/datalogs/51Peg/run_2/k0/restore/backends/51Peg_run_2.h5 — Generated run output; excluded from publication
+252. docs/tutorials/datalogs/51Peg/run_2/k0/restore/backends/51Peg_run_2_0.h5 — Generated run output; excluded from publication
+253. docs/tutorials/datalogs/51Peg/run_2/k0/restore/backends/51Peg_run_2_1.h5 — Generated run output; excluded from publication
+254. docs/tutorials/datalogs/51Peg/run_2/k0/restore/backends/51Peg_run_2_10.h5 — Generated run output; excluded from publication
+255. docs/tutorials/datalogs/51Peg/run_2/k0/restore/backends/51Peg_run_2_2.h5 — Generated run output; excluded from publication
+256. docs/tutorials/datalogs/51Peg/run_2/k0/restore/backends/51Peg_run_2_3.h5 — Generated run output; excluded from publication
+257. docs/tutorials/datalogs/51Peg/run_2/k0/restore/backends/51Peg_run_2_4.h5 — Generated run output; excluded from publication
+258. docs/tutorials/datalogs/51Peg/run_2/k0/restore/backends/51Peg_run_2_5.h5 — Generated run output; excluded from publication
+259. docs/tutorials/datalogs/51Peg/run_2/k0/restore/backends/51Peg_run_2_6.h5 — Generated run output; excluded from publication
+260. docs/tutorials/datalogs/51Peg/run_2/k0/restore/backends/51Peg_run_2_7.h5 — Generated run output; excluded from publication
+261. docs/tutorials/datalogs/51Peg/run_2/k0/restore/backends/51Peg_run_2_8.h5 — Generated run output; excluded from publication
+262. docs/tutorials/datalogs/51Peg/run_2/k0/restore/backends/51Peg_run_2_9.h5 — Generated run output; excluded from publication
+263. docs/tutorials/datalogs/51Peg/run_2/k0/restore/residuals.dat — Generated run output; excluded from publication
+264. docs/tutorials/datalogs/51Peg/run_2/k0/temp/temp_data.csv — Generated run output; excluded from publication
+265. docs/tutorials/datalogs/51Peg/run_2/k0/temp/temp_model_0.py — Generated run output; excluded from publication
+266. docs/tutorials/datalogs/51Peg/run_2/k0/temp/temp_script_51Peg_run_2.py — Generated run output; excluded from publication
+267. docs/tutorials/datalogs/51Peg/run_3/k0/restore/backends/51Peg_run_3.h5 — Generated run output; excluded from publication
+268. docs/tutorials/datalogs/51Peg/run_3/k0/restore/backends/51Peg_run_3_0.h5 — Generated run output; excluded from publication
+269. docs/tutorials/datalogs/51Peg/run_3/k0/restore/backends/51Peg_run_3_1.h5 — Generated run output; excluded from publication
+270. docs/tutorials/datalogs/51Peg/run_3/k0/restore/backends/51Peg_run_3_10.h5 — Generated run output; excluded from publication
+271. docs/tutorials/datalogs/51Peg/run_3/k0/restore/backends/51Peg_run_3_2.h5 — Generated run output; excluded from publication
+272. docs/tutorials/datalogs/51Peg/run_3/k0/restore/backends/51Peg_run_3_3.h5 — Generated run output; excluded from publication
+273. docs/tutorials/datalogs/51Peg/run_3/k0/restore/backends/51Peg_run_3_4.h5 — Generated run output; excluded from publication
+274. docs/tutorials/datalogs/51Peg/run_3/k0/restore/backends/51Peg_run_3_5.h5 — Generated run output; excluded from publication
+275. docs/tutorials/datalogs/51Peg/run_3/k0/restore/backends/51Peg_run_3_6.h5 — Generated run output; excluded from publication
+276. docs/tutorials/datalogs/51Peg/run_3/k0/restore/backends/51Peg_run_3_7.h5 — Generated run output; excluded from publication
+277. docs/tutorials/datalogs/51Peg/run_3/k0/restore/backends/51Peg_run_3_8.h5 — Generated run output; excluded from publication
+278. docs/tutorials/datalogs/51Peg/run_3/k0/restore/backends/51Peg_run_3_9.h5 — Generated run output; excluded from publication
+279. docs/tutorials/datalogs/51Peg/run_3/k0/restore/residuals.dat — Generated run output; excluded from publication
+280. docs/tutorials/datalogs/51Peg/run_3/k0/tables/chain_summary.dat — Generated run output; excluded from publication
+281. docs/tutorials/datalogs/51Peg/run_3/k0/tables/param_minimal.dat — Generated run output; excluded from publication
+282. docs/tutorials/datalogs/51Peg/run_3/k0/tables/values.tex — Generated run output; excluded from publication
+283. docs/tutorials/datalogs/51Peg/run_3/k0/temp/temp_data.csv — Generated run output; excluded from publication
+284. docs/tutorials/datalogs/51Peg/run_3/k0/temp/temp_model_0.py — Generated run output; excluded from publication
+285. docs/tutorials/datalogs/51Peg/run_3/k0/temp/temp_script_51Peg_run_3.py — Generated run output; excluded from publication
+286. docs/tutorials/datalogs/51Peg/run_4/k0/restore/backends/51Peg_run_4.h5 — Generated run output; excluded from publication
+287. docs/tutorials/datalogs/51Peg/run_4/k0/restore/backends/51Peg_run_4_0.h5 — Generated run output; excluded from publication
+288. docs/tutorials/datalogs/51Peg/run_4/k0/restore/backends/51Peg_run_4_1.h5 — Generated run output; excluded from publication
+289. docs/tutorials/datalogs/51Peg/run_4/k0/restore/backends/51Peg_run_4_10.h5 — Generated run output; excluded from publication
+290. docs/tutorials/datalogs/51Peg/run_4/k0/restore/backends/51Peg_run_4_2.h5 — Generated run output; excluded from publication
+291. docs/tutorials/datalogs/51Peg/run_4/k0/restore/backends/51Peg_run_4_3.h5 — Generated run output; excluded from publication
+292. docs/tutorials/datalogs/51Peg/run_4/k0/restore/backends/51Peg_run_4_4.h5 — Generated run output; excluded from publication
+293. docs/tutorials/datalogs/51Peg/run_4/k0/restore/backends/51Peg_run_4_5.h5 — Generated run output; excluded from publication
+294. docs/tutorials/datalogs/51Peg/run_4/k0/restore/backends/51Peg_run_4_6.h5 — Generated run output; excluded from publication
+295. docs/tutorials/datalogs/51Peg/run_4/k0/restore/backends/51Peg_run_4_7.h5 — Generated run output; excluded from publication
+296. docs/tutorials/datalogs/51Peg/run_4/k0/restore/backends/51Peg_run_4_8.h5 — Generated run output; excluded from publication
+297. docs/tutorials/datalogs/51Peg/run_4/k0/restore/backends/51Peg_run_4_9.h5 — Generated run output; excluded from publication
+298. docs/tutorials/datalogs/51Peg/run_4/k0/restore/residuals.dat — Generated run output; excluded from publication
+299. docs/tutorials/datalogs/51Peg/run_4/k0/tables/chain_summary.dat — Generated run output; excluded from publication
+300. docs/tutorials/datalogs/51Peg/run_4/k0/tables/param_minimal.dat — Generated run output; excluded from publication
+301. docs/tutorials/datalogs/51Peg/run_4/k0/tables/values.tex — Generated run output; excluded from publication
+302. docs/tutorials/datalogs/51Peg/run_4/k0/temp/temp_data.csv — Generated run output; excluded from publication
+303. docs/tutorials/datalogs/51Peg/run_4/k0/temp/temp_model_0.py — Generated run output; excluded from publication
+304. docs/tutorials/datalogs/51Peg/run_4/k0/temp/temp_script_51Peg_run_4.py — Generated run output; excluded from publication
+305. docs/tutorials/datalogs/51Peg/run_5/k0/best_fit.dat — Generated run output; excluded from publication
+306. docs/tutorials/datalogs/51Peg/run_5/k0/log_5_51Peg.dat — Generated run output; excluded from publication
+307. docs/tutorials/datalogs/51Peg/run_5/k0/plots/arviz/corner JitterBlock.png — Generated run output; excluded from publication
+308. docs/tutorials/datalogs/51Peg/run_5/k0/plots/arviz/corner OffsetBlock.png — Generated run output; excluded from publication
+309. docs/tutorials/datalogs/51Peg/run_5/k0/plots/betas/beta_ladder.png — Generated run output; excluded from publication
+310. docs/tutorials/datalogs/51Peg/run_5/k0/plots/betas/density.png — Generated run output; excluded from publication
+311. docs/tutorials/datalogs/51Peg/run_5/k0/plots/betas/rates.png — Generated run output; excluded from publication
+312. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/0_temp/JitterBlock.png — Generated run output; excluded from publication
+313. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+314. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/10_temp/JitterBlock.png — Generated run output; excluded from publication
+315. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/10_temp/OffsetBlock.png — Generated run output; excluded from publication
+316. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/1_temp/JitterBlock.png — Generated run output; excluded from publication
+317. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/1_temp/OffsetBlock.png — Generated run output; excluded from publication
+318. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/2_temp/JitterBlock.png — Generated run output; excluded from publication
+319. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/2_temp/OffsetBlock.png — Generated run output; excluded from publication
+320. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/3_temp/JitterBlock.png — Generated run output; excluded from publication
+321. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/3_temp/OffsetBlock.png — Generated run output; excluded from publication
+322. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/4_temp/JitterBlock.png — Generated run output; excluded from publication
+323. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/4_temp/OffsetBlock.png — Generated run output; excluded from publication
+324. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/5_temp/JitterBlock.png — Generated run output; excluded from publication
+325. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/5_temp/OffsetBlock.png — Generated run output; excluded from publication
+326. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/6_temp/JitterBlock.png — Generated run output; excluded from publication
+327. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/6_temp/OffsetBlock.png — Generated run output; excluded from publication
+328. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/7_temp/JitterBlock.png — Generated run output; excluded from publication
+329. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/7_temp/OffsetBlock.png — Generated run output; excluded from publication
+330. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/8_temp/JitterBlock.png — Generated run output; excluded from publication
+331. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/8_temp/OffsetBlock.png — Generated run output; excluded from publication
+332. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/9_temp/JitterBlock.png — Generated run output; excluded from publication
+333. docs/tutorials/datalogs/51Peg/run_5/k0/plots/histograms/9_temp/OffsetBlock.png — Generated run output; excluded from publication
+334. docs/tutorials/datalogs/51Peg/run_5/k0/plots/models/KeplerianModel.png — Generated run output; excluded from publication
+335. docs/tutorials/datalogs/51Peg/run_5/k0/plots/posteriors/chains/0_temp/JitterBlock.png — Generated run output; excluded from publication
+336. docs/tutorials/datalogs/51Peg/run_5/k0/plots/posteriors/chains/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+337. docs/tutorials/datalogs/51Peg/run_5/k0/plots/posteriors/gaussian/0_temp/JitterBlock.png — Generated run output; excluded from publication
+338. docs/tutorials/datalogs/51Peg/run_5/k0/plots/posteriors/gaussian/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+339. docs/tutorials/datalogs/51Peg/run_5/k0/plots/posteriors/hexbin/0_temp/JitterBlock.png — Generated run output; excluded from publication
+340. docs/tutorials/datalogs/51Peg/run_5/k0/plots/posteriors/hexbin/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+341. docs/tutorials/datalogs/51Peg/run_5/k0/plots/posteriors/scatter/0_temp/JitterBlock.png — Generated run output; excluded from publication
+342. docs/tutorials/datalogs/51Peg/run_5/k0/plots/posteriors/scatter/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+343. docs/tutorials/datalogs/51Peg/run_5/k0/restore/backends/51Peg_run_5.h5 — Generated run output; excluded from publication
+344. docs/tutorials/datalogs/51Peg/run_5/k0/restore/backends/51Peg_run_5_0.h5 — Generated run output; excluded from publication
+345. docs/tutorials/datalogs/51Peg/run_5/k0/restore/backends/51Peg_run_5_1.h5 — Generated run output; excluded from publication
+346. docs/tutorials/datalogs/51Peg/run_5/k0/restore/backends/51Peg_run_5_10.h5 — Generated run output; excluded from publication
+347. docs/tutorials/datalogs/51Peg/run_5/k0/restore/backends/51Peg_run_5_2.h5 — Generated run output; excluded from publication
+348. docs/tutorials/datalogs/51Peg/run_5/k0/restore/backends/51Peg_run_5_3.h5 — Generated run output; excluded from publication
+349. docs/tutorials/datalogs/51Peg/run_5/k0/restore/backends/51Peg_run_5_4.h5 — Generated run output; excluded from publication
+350. docs/tutorials/datalogs/51Peg/run_5/k0/restore/backends/51Peg_run_5_5.h5 — Generated run output; excluded from publication
+351. docs/tutorials/datalogs/51Peg/run_5/k0/restore/backends/51Peg_run_5_6.h5 — Generated run output; excluded from publication
+352. docs/tutorials/datalogs/51Peg/run_5/k0/restore/backends/51Peg_run_5_7.h5 — Generated run output; excluded from publication
+353. docs/tutorials/datalogs/51Peg/run_5/k0/restore/backends/51Peg_run_5_8.h5 — Generated run output; excluded from publication
+354. docs/tutorials/datalogs/51Peg/run_5/k0/restore/backends/51Peg_run_5_9.h5 — Generated run output; excluded from publication
+355. docs/tutorials/datalogs/51Peg/run_5/k0/restore/residuals.dat — Generated run output; excluded from publication
+356. docs/tutorials/datalogs/51Peg/run_5/k0/tables/chain_summary.dat — Generated run output; excluded from publication
+357. docs/tutorials/datalogs/51Peg/run_5/k0/tables/param_minimal.dat — Generated run output; excluded from publication
+358. docs/tutorials/datalogs/51Peg/run_5/k0/tables/stats.dat — Generated run output; excluded from publication
+359. docs/tutorials/datalogs/51Peg/run_5/k0/tables/stats.tex — Generated run output; excluded from publication
+360. docs/tutorials/datalogs/51Peg/run_5/k0/tables/values.tex — Generated run output; excluded from publication
+361. docs/tutorials/datalogs/51Peg/run_5/k0/temp/__pycache__/temp_AllKep.cpython-314.pyc — Generated run output; excluded from publication
+362. docs/tutorials/datalogs/51Peg/run_5/k0/temp/__pycache__/temp_cont_AllKep.cpython-314.pyc — Generated run output; excluded from publication
+363. docs/tutorials/datalogs/51Peg/run_5/k0/temp/__pycache__/temp_full_model.cpython-314.pyc — Generated run output; excluded from publication
+364. docs/tutorials/datalogs/51Peg/run_5/k0/temp/temp_AllKep.py — Generated run output; excluded from publication
+365. docs/tutorials/datalogs/51Peg/run_5/k0/temp/temp_cont_AllKep.py — Generated run output; excluded from publication
+366. docs/tutorials/datalogs/51Peg/run_5/k0/temp/temp_data.csv — Generated run output; excluded from publication
+367. docs/tutorials/datalogs/51Peg/run_5/k0/temp/temp_dataAllKep.csv — Generated run output; excluded from publication
+368. docs/tutorials/datalogs/51Peg/run_5/k0/temp/temp_datacont_AllKep.csv — Generated run output; excluded from publication
+369. docs/tutorials/datalogs/51Peg/run_5/k0/temp/temp_datafull_model.csv — Generated run output; excluded from publication
+370. docs/tutorials/datalogs/51Peg/run_5/k0/temp/temp_full_model.py — Generated run output; excluded from publication
+371. docs/tutorials/datalogs/51Peg/run_5/k0/temp/temp_model_0.py — Generated run output; excluded from publication
+372. docs/tutorials/datalogs/51Peg/run_5/k0/temp/temp_model_0AllKep.py — Generated run output; excluded from publication
+373. docs/tutorials/datalogs/51Peg/run_5/k0/temp/temp_model_0cont_AllKep.py — Generated run output; excluded from publication
+374. docs/tutorials/datalogs/51Peg/run_5/k0/temp/temp_model_0full_model.py — Generated run output; excluded from publication
+375. docs/tutorials/datalogs/51Peg/run_5/k0/temp/temp_script_51Peg_run_5.py — Generated run output; excluded from publication
+376. docs/tutorials/datalogs/51Peg/run_5/k1/temp/temp_data.csv — Generated run output; excluded from publication
+377. docs/tutorials/datalogs/51Peg/run_5/k1/temp/temp_model_0.py — Generated run output; excluded from publication
+378. docs/tutorials/datalogs/51Peg/run_6/k0/best_fit.dat — Generated run output; excluded from publication
+379. docs/tutorials/datalogs/51Peg/run_6/k0/log_6_51Peg.dat — Generated run output; excluded from publication
+380. docs/tutorials/datalogs/51Peg/run_6/k0/plots/arviz/corner JitterBlock.png — Generated run output; excluded from publication
+381. docs/tutorials/datalogs/51Peg/run_6/k0/plots/arviz/corner OffsetBlock.png — Generated run output; excluded from publication
+382. docs/tutorials/datalogs/51Peg/run_6/k0/plots/betas/beta_ladder.png — Generated run output; excluded from publication
+383. docs/tutorials/datalogs/51Peg/run_6/k0/plots/betas/density.png — Generated run output; excluded from publication
+384. docs/tutorials/datalogs/51Peg/run_6/k0/plots/betas/rates.png — Generated run output; excluded from publication
+385. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/0_temp/JitterBlock.png — Generated run output; excluded from publication
+386. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+387. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/10_temp/JitterBlock.png — Generated run output; excluded from publication
+388. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/10_temp/OffsetBlock.png — Generated run output; excluded from publication
+389. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/1_temp/JitterBlock.png — Generated run output; excluded from publication
+390. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/1_temp/OffsetBlock.png — Generated run output; excluded from publication
+391. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/2_temp/JitterBlock.png — Generated run output; excluded from publication
+392. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/2_temp/OffsetBlock.png — Generated run output; excluded from publication
+393. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/3_temp/JitterBlock.png — Generated run output; excluded from publication
+394. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/3_temp/OffsetBlock.png — Generated run output; excluded from publication
+395. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/4_temp/JitterBlock.png — Generated run output; excluded from publication
+396. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/4_temp/OffsetBlock.png — Generated run output; excluded from publication
+397. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/5_temp/JitterBlock.png — Generated run output; excluded from publication
+398. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/5_temp/OffsetBlock.png — Generated run output; excluded from publication
+399. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/6_temp/JitterBlock.png — Generated run output; excluded from publication
+400. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/6_temp/OffsetBlock.png — Generated run output; excluded from publication
+401. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/7_temp/JitterBlock.png — Generated run output; excluded from publication
+402. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/7_temp/OffsetBlock.png — Generated run output; excluded from publication
+403. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/8_temp/JitterBlock.png — Generated run output; excluded from publication
+404. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/8_temp/OffsetBlock.png — Generated run output; excluded from publication
+405. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/9_temp/JitterBlock.png — Generated run output; excluded from publication
+406. docs/tutorials/datalogs/51Peg/run_6/k0/plots/histograms/9_temp/OffsetBlock.png — Generated run output; excluded from publication
+407. docs/tutorials/datalogs/51Peg/run_6/k0/plots/models/KeplerianModel.png — Generated run output; excluded from publication
+408. docs/tutorials/datalogs/51Peg/run_6/k0/plots/posteriors/chains/0_temp/JitterBlock.png — Generated run output; excluded from publication
+409. docs/tutorials/datalogs/51Peg/run_6/k0/plots/posteriors/chains/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+410. docs/tutorials/datalogs/51Peg/run_6/k0/plots/posteriors/gaussian/0_temp/JitterBlock.png — Generated run output; excluded from publication
+411. docs/tutorials/datalogs/51Peg/run_6/k0/plots/posteriors/gaussian/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+412. docs/tutorials/datalogs/51Peg/run_6/k0/plots/posteriors/hexbin/0_temp/JitterBlock.png — Generated run output; excluded from publication
+413. docs/tutorials/datalogs/51Peg/run_6/k0/plots/posteriors/hexbin/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+414. docs/tutorials/datalogs/51Peg/run_6/k0/plots/posteriors/scatter/0_temp/JitterBlock.png — Generated run output; excluded from publication
+415. docs/tutorials/datalogs/51Peg/run_6/k0/plots/posteriors/scatter/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+416. docs/tutorials/datalogs/51Peg/run_6/k0/restore/backends/51Peg_run_6.h5 — Generated run output; excluded from publication
+417. docs/tutorials/datalogs/51Peg/run_6/k0/restore/backends/51Peg_run_6_0.h5 — Generated run output; excluded from publication
+418. docs/tutorials/datalogs/51Peg/run_6/k0/restore/backends/51Peg_run_6_1.h5 — Generated run output; excluded from publication
+419. docs/tutorials/datalogs/51Peg/run_6/k0/restore/backends/51Peg_run_6_10.h5 — Generated run output; excluded from publication
+420. docs/tutorials/datalogs/51Peg/run_6/k0/restore/backends/51Peg_run_6_2.h5 — Generated run output; excluded from publication
+421. docs/tutorials/datalogs/51Peg/run_6/k0/restore/backends/51Peg_run_6_3.h5 — Generated run output; excluded from publication
+422. docs/tutorials/datalogs/51Peg/run_6/k0/restore/backends/51Peg_run_6_4.h5 — Generated run output; excluded from publication
+423. docs/tutorials/datalogs/51Peg/run_6/k0/restore/backends/51Peg_run_6_5.h5 — Generated run output; excluded from publication
+424. docs/tutorials/datalogs/51Peg/run_6/k0/restore/backends/51Peg_run_6_6.h5 — Generated run output; excluded from publication
+425. docs/tutorials/datalogs/51Peg/run_6/k0/restore/backends/51Peg_run_6_7.h5 — Generated run output; excluded from publication
+426. docs/tutorials/datalogs/51Peg/run_6/k0/restore/backends/51Peg_run_6_8.h5 — Generated run output; excluded from publication
+427. docs/tutorials/datalogs/51Peg/run_6/k0/restore/backends/51Peg_run_6_9.h5 — Generated run output; excluded from publication
+428. docs/tutorials/datalogs/51Peg/run_6/k0/restore/residuals.dat — Generated run output; excluded from publication
+429. docs/tutorials/datalogs/51Peg/run_6/k0/tables/chain_summary.dat — Generated run output; excluded from publication
+430. docs/tutorials/datalogs/51Peg/run_6/k0/tables/param_minimal.dat — Generated run output; excluded from publication
+431. docs/tutorials/datalogs/51Peg/run_6/k0/tables/stats.dat — Generated run output; excluded from publication
+432. docs/tutorials/datalogs/51Peg/run_6/k0/tables/stats.tex — Generated run output; excluded from publication
+433. docs/tutorials/datalogs/51Peg/run_6/k0/tables/values.tex — Generated run output; excluded from publication
+434. docs/tutorials/datalogs/51Peg/run_6/k0/temp/__pycache__/temp_AllKep.cpython-314.pyc — Generated run output; excluded from publication
+435. docs/tutorials/datalogs/51Peg/run_6/k0/temp/__pycache__/temp_cont_AllKep.cpython-314.pyc — Generated run output; excluded from publication
+436. docs/tutorials/datalogs/51Peg/run_6/k0/temp/__pycache__/temp_full_model.cpython-314.pyc — Generated run output; excluded from publication
+437. docs/tutorials/datalogs/51Peg/run_6/k0/temp/temp_AllKep.py — Generated run output; excluded from publication
+438. docs/tutorials/datalogs/51Peg/run_6/k0/temp/temp_cont_AllKep.py — Generated run output; excluded from publication
+439. docs/tutorials/datalogs/51Peg/run_6/k0/temp/temp_data.csv — Generated run output; excluded from publication
+440. docs/tutorials/datalogs/51Peg/run_6/k0/temp/temp_dataAllKep.csv — Generated run output; excluded from publication
+441. docs/tutorials/datalogs/51Peg/run_6/k0/temp/temp_datacont_AllKep.csv — Generated run output; excluded from publication
+442. docs/tutorials/datalogs/51Peg/run_6/k0/temp/temp_datafull_model.csv — Generated run output; excluded from publication
+443. docs/tutorials/datalogs/51Peg/run_6/k0/temp/temp_full_model.py — Generated run output; excluded from publication
+444. docs/tutorials/datalogs/51Peg/run_6/k0/temp/temp_model_0.py — Generated run output; excluded from publication
+445. docs/tutorials/datalogs/51Peg/run_6/k0/temp/temp_model_0AllKep.py — Generated run output; excluded from publication
+446. docs/tutorials/datalogs/51Peg/run_6/k0/temp/temp_model_0cont_AllKep.py — Generated run output; excluded from publication
+447. docs/tutorials/datalogs/51Peg/run_6/k0/temp/temp_model_0full_model.py — Generated run output; excluded from publication
+448. docs/tutorials/datalogs/51Peg/run_6/k0/temp/temp_script_51Peg_run_6.py — Generated run output; excluded from publication
+449. docs/tutorials/datalogs/51Peg/run_6/k1/best_fit.dat — Generated run output; excluded from publication
+450. docs/tutorials/datalogs/51Peg/run_6/k1/log_6_51Peg.dat — Generated run output; excluded from publication
+451. docs/tutorials/datalogs/51Peg/run_6/k1/plots/arviz/corner JitterBlock.png — Generated run output; excluded from publication
+452. docs/tutorials/datalogs/51Peg/run_6/k1/plots/arviz/corner KeplerianBlock 1.png — Generated run output; excluded from publication
+453. docs/tutorials/datalogs/51Peg/run_6/k1/plots/arviz/corner OffsetBlock.png — Generated run output; excluded from publication
+454. docs/tutorials/datalogs/51Peg/run_6/k1/plots/betas/beta_ladder.png — Generated run output; excluded from publication
+455. docs/tutorials/datalogs/51Peg/run_6/k1/plots/betas/density.png — Generated run output; excluded from publication
+456. docs/tutorials/datalogs/51Peg/run_6/k1/plots/betas/rates.png — Generated run output; excluded from publication
+457. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/0_temp/JitterBlock.png — Generated run output; excluded from publication
+458. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/0_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+459. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+460. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/10_temp/JitterBlock.png — Generated run output; excluded from publication
+461. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/10_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+462. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/10_temp/OffsetBlock.png — Generated run output; excluded from publication
+463. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/1_temp/JitterBlock.png — Generated run output; excluded from publication
+464. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/1_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+465. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/1_temp/OffsetBlock.png — Generated run output; excluded from publication
+466. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/2_temp/JitterBlock.png — Generated run output; excluded from publication
+467. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/2_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+468. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/2_temp/OffsetBlock.png — Generated run output; excluded from publication
+469. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/3_temp/JitterBlock.png — Generated run output; excluded from publication
+470. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/3_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+471. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/3_temp/OffsetBlock.png — Generated run output; excluded from publication
+472. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/4_temp/JitterBlock.png — Generated run output; excluded from publication
+473. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/4_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+474. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/4_temp/OffsetBlock.png — Generated run output; excluded from publication
+475. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/5_temp/JitterBlock.png — Generated run output; excluded from publication
+476. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/5_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+477. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/5_temp/OffsetBlock.png — Generated run output; excluded from publication
+478. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/6_temp/JitterBlock.png — Generated run output; excluded from publication
+479. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/6_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+480. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/6_temp/OffsetBlock.png — Generated run output; excluded from publication
+481. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/7_temp/JitterBlock.png — Generated run output; excluded from publication
+482. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/7_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+483. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/7_temp/OffsetBlock.png — Generated run output; excluded from publication
+484. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/8_temp/JitterBlock.png — Generated run output; excluded from publication
+485. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/8_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+486. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/8_temp/OffsetBlock.png — Generated run output; excluded from publication
+487. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/9_temp/JitterBlock.png — Generated run output; excluded from publication
+488. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/9_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+489. docs/tutorials/datalogs/51Peg/run_6/k1/plots/histograms/9_temp/OffsetBlock.png — Generated run output; excluded from publication
+490. docs/tutorials/datalogs/51Peg/run_6/k1/plots/models/KeplerianBlock_1.png — Generated run output; excluded from publication
+491. docs/tutorials/datalogs/51Peg/run_6/k1/plots/models/KeplerianModel.png — Generated run output; excluded from publication
+492. docs/tutorials/datalogs/51Peg/run_6/k1/plots/posteriors/chains/0_temp/JitterBlock.png — Generated run output; excluded from publication
+493. docs/tutorials/datalogs/51Peg/run_6/k1/plots/posteriors/chains/0_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+494. docs/tutorials/datalogs/51Peg/run_6/k1/plots/posteriors/chains/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+495. docs/tutorials/datalogs/51Peg/run_6/k1/plots/posteriors/gaussian/0_temp/JitterBlock.png — Generated run output; excluded from publication
+496. docs/tutorials/datalogs/51Peg/run_6/k1/plots/posteriors/gaussian/0_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+497. docs/tutorials/datalogs/51Peg/run_6/k1/plots/posteriors/gaussian/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+498. docs/tutorials/datalogs/51Peg/run_6/k1/plots/posteriors/hexbin/0_temp/JitterBlock.png — Generated run output; excluded from publication
+499. docs/tutorials/datalogs/51Peg/run_6/k1/plots/posteriors/hexbin/0_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+500. docs/tutorials/datalogs/51Peg/run_6/k1/plots/posteriors/hexbin/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+501. docs/tutorials/datalogs/51Peg/run_6/k1/plots/posteriors/scatter/0_temp/JitterBlock.png — Generated run output; excluded from publication
+502. docs/tutorials/datalogs/51Peg/run_6/k1/plots/posteriors/scatter/0_temp/KeplerianBlock 1.png — Generated run output; excluded from publication
+503. docs/tutorials/datalogs/51Peg/run_6/k1/plots/posteriors/scatter/0_temp/OffsetBlock.png — Generated run output; excluded from publication
+504. docs/tutorials/datalogs/51Peg/run_6/k1/restore/backends/51Peg_run_6.h5 — Generated run output; excluded from publication
+505. docs/tutorials/datalogs/51Peg/run_6/k1/restore/backends/51Peg_run_6_0.h5 — Generated run output; excluded from publication
+506. docs/tutorials/datalogs/51Peg/run_6/k1/restore/backends/51Peg_run_6_1.h5 — Generated run output; excluded from publication
+507. docs/tutorials/datalogs/51Peg/run_6/k1/restore/backends/51Peg_run_6_10.h5 — Generated run output; excluded from publication
+508. docs/tutorials/datalogs/51Peg/run_6/k1/restore/backends/51Peg_run_6_2.h5 — Generated run output; excluded from publication
+509. docs/tutorials/datalogs/51Peg/run_6/k1/restore/backends/51Peg_run_6_3.h5 — Generated run output; excluded from publication
+510. docs/tutorials/datalogs/51Peg/run_6/k1/restore/backends/51Peg_run_6_4.h5 — Generated run output; excluded from publication
+511. docs/tutorials/datalogs/51Peg/run_6/k1/restore/backends/51Peg_run_6_5.h5 — Generated run output; excluded from publication
+512. docs/tutorials/datalogs/51Peg/run_6/k1/restore/backends/51Peg_run_6_6.h5 — Generated run output; excluded from publication
+513. docs/tutorials/datalogs/51Peg/run_6/k1/restore/backends/51Peg_run_6_7.h5 — Generated run output; excluded from publication
+514. docs/tutorials/datalogs/51Peg/run_6/k1/restore/backends/51Peg_run_6_8.h5 — Generated run output; excluded from publication
+515. docs/tutorials/datalogs/51Peg/run_6/k1/restore/backends/51Peg_run_6_9.h5 — Generated run output; excluded from publication
+516. docs/tutorials/datalogs/51Peg/run_6/k1/restore/residuals.dat — Generated run output; excluded from publication
+517. docs/tutorials/datalogs/51Peg/run_6/k1/tables/chain_summary.dat — Generated run output; excluded from publication
+518. docs/tutorials/datalogs/51Peg/run_6/k1/tables/param_minimal.dat — Generated run output; excluded from publication
+519. docs/tutorials/datalogs/51Peg/run_6/k1/tables/stats.dat — Generated run output; excluded from publication
+520. docs/tutorials/datalogs/51Peg/run_6/k1/tables/stats.tex — Generated run output; excluded from publication
+521. docs/tutorials/datalogs/51Peg/run_6/k1/tables/values.tex — Generated run output; excluded from publication
+522. docs/tutorials/datalogs/51Peg/run_6/k1/temp/__pycache__/temp_AllKep.cpython-314.pyc — Generated run output; excluded from publication
+523. docs/tutorials/datalogs/51Peg/run_6/k1/temp/__pycache__/temp_FoldKep01.cpython-314.pyc — Generated run output; excluded from publication
+524. docs/tutorials/datalogs/51Peg/run_6/k1/temp/__pycache__/temp_cont_AllKep.cpython-314.pyc — Generated run output; excluded from publication
+525. docs/tutorials/datalogs/51Peg/run_6/k1/temp/__pycache__/temp_cont_FoldKep01.cpython-314.pyc — Generated run output; excluded from publication
+526. docs/tutorials/datalogs/51Peg/run_6/k1/temp/__pycache__/temp_full_model.cpython-314.pyc — Generated run output; excluded from publication
+527. docs/tutorials/datalogs/51Peg/run_6/k1/temp/temp_AllKep.py — Generated run output; excluded from publication
+528. docs/tutorials/datalogs/51Peg/run_6/k1/temp/temp_FoldKep01.py — Generated run output; excluded from publication
+529. docs/tutorials/datalogs/51Peg/run_6/k1/temp/temp_cont_AllKep.py — Generated run output; excluded from publication
+530. docs/tutorials/datalogs/51Peg/run_6/k1/temp/temp_cont_FoldKep01.py — Generated run output; excluded from publication
+531. docs/tutorials/datalogs/51Peg/run_6/k1/temp/temp_data.csv — Generated run output; excluded from publication
+532. docs/tutorials/datalogs/51Peg/run_6/k1/temp/temp_dataAllKep.csv — Generated run output; excluded from publication
+533. docs/tutorials/datalogs/51Peg/run_6/k1/temp/temp_dataFoldKep01.csv — Generated run output; excluded from publication
+534. docs/tutorials/datalogs/51Peg/run_6/k1/temp/temp_datacont_AllKep.csv — Generated run output; excluded from publication
+535. docs/tutorials/datalogs/51Peg/run_6/k1/temp/temp_datacont_FoldKep01.csv — Generated run output; excluded from publication
+536. docs/tutorials/datalogs/51Peg/run_6/k1/temp/temp_datafull_model.csv — Generated run output; excluded from publication
+537. docs/tutorials/datalogs/51Peg/run_6/k1/temp/temp_full_model.py — Generated run output; excluded from publication
+538. docs/tutorials/datalogs/51Peg/run_6/k1/temp/temp_model_0.py — Generated run output; excluded from publication
+539. docs/tutorials/datalogs/51Peg/run_6/k1/temp/temp_model_0AllKep.py — Generated run output; excluded from publication
+540. docs/tutorials/datalogs/51Peg/run_6/k1/temp/temp_model_0FoldKep01.py — Generated run output; excluded from publication
+541. docs/tutorials/datalogs/51Peg/run_6/k1/temp/temp_model_0cont_AllKep.py — Generated run output; excluded from publication
+542. docs/tutorials/datalogs/51Peg/run_6/k1/temp/temp_model_0cont_FoldKep01.py — Generated run output; excluded from publication
+543. docs/tutorials/datalogs/51Peg/run_6/k1/temp/temp_model_0full_model.py — Generated run output; excluded from publication
+544. docs/tutorials/datalogs/51Peg/run_6/k1/temp/temp_script_51Peg_run_6.py — Generated run output; excluded from publication
+545. docs/tutorials/img/KeplerianBlock 1.png — Image not referenced by a published page or notebook
+546. docs/tutorials/img/hip21850_am.png — Image not referenced by a published page or notebook
+547. docs/tutorials/temp_script_51Peg_run_5.py — Generated temporary script; excluded from publication
+548. docs/tutorials/temp_script_51Peg_run_7.py — Generated temporary script; excluded from publication
+549. docs/tutorials/temp_script_acceltest_run_14.py — Generated temporary script; excluded from publication
+550. docs/user-guide/img/trace/hdi_kep.png — Image not referenced by a published page or notebook
+
+Unused Markdown pages previously deleted (legacy tutorial URLs retain redirects):
+1. docs/tutorials/01-51peg-basic.md
+2. docs/tutorials/02-51peg-advanced.md
+3. docs/tutorials/03-astrometry.md
+4. docs/tutorials/tut-51-peg-adv.md
+5. docs/tutorials/README.md
+6. docs/user-guide/README.md
+
+Published notebooks:
+01_51Peg_basic.ipynb
+02_51Peg_advanced.ipynb
+03_GJ699_modeling.ipynb
+04_Astrometry_HG23.ipynb
+
+Deferred development example: 05_joint_gaia_dr4.ipynb; excluded from publication.
+Scratch notebooks: 06_rv_mini.ipynb, 07_am_mini.ipynb, 08_acceltest.ipynb; excluded.
+
+Verification:
+- Strict MkDocs build: passed with zero warnings.
+- GJ699: all three models executed at 3 temperatures, 48 walkers, 400 sweeps, 1 step; 50% burn-in.
+- Saved outputs include parameter tables and three figures; zero execution errors.
+- Magnetic-cycle phase conditions tested independently.
+- 500 local page/asset targets resolve; zero broken internal anchors.
