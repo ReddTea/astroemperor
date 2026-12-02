@@ -103,15 +103,19 @@ sim.autorun(1, 1)  # (from=1, to=1): just 1 keplerian
 Joint astrometry can be selected before loading a target:
 
 ```python
-sim.astrometry_mode = 'hip2_iad_recalibrated'  # or 'none', 'catalogue', 'GOST'
+sim.astrometry_mode = 'GDR4_HIAD'  # or 'GDR4_ONLY', 'GDR4_HCAT', 'GOST'
 sim.rv_time_scale = 'tdb'
 sim.load_data('HIP64426')
 ```
 
 The [joint astrometry guide](docs/tutorials/joint-gaia-dr4.md) describes local
-file discovery, target metadata, mission-specific noise and combined/per-planet
-figures. Python `None` retains automatic legacy selection and RV-only support;
-the string `'none'` fits Gaia DR4 without Hipparcos.
+file discovery, inline target metadata, the reusable Hip2 recalibration cache,
+mission-specific noise and combined/per-planet figures. `GDR4_HCAT` fits the
+five-parameter BMB23 refit and `GDR4_HIAD` fits its parent epochs. Both modes
+assume headerless HTOF Hip2 IAD still needs recalibration, using the supplied or
+local HIPP2 catalogue reference without an IAD metadata block. No JSON input
+file or manual catalogue construction is needed. Python `None` retains
+automatic legacy selection and RV-only support.
 
 All results can be found in the `datalogs` folder. You will see chain plots, posterior plots, histograms, phasefolded curves, the chain sample and more!
 

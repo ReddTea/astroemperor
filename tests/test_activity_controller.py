@@ -11,16 +11,17 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 
-from astroemperor.controller.activity_controller import (
+from astroemperor.cloak.search import (
     compare_evidence, execute_suggestions, fit_cycle_sinusoid,
     prepare_suggestion, suggest_models, validate_conditions)
 from astroemperor.block_repo import (
     CeleriteBlock, KeplerianBlock, OffsetBlock, SinusoidBlock)
-from astroemperor.controller.activity_workflow import observation_fingerprint
+from astroemperor.cloak.activity_workflow import observation_fingerprint
 
 
 def fixture(parameterisation=0):
@@ -193,6 +194,90 @@ class ActivityControllerTests(unittest.TestCase):
             self.assertIn('Phase True', suggestion['initial_positions'])
             prepare_suggestion(suggestion, FakeSimulation)
 
+    def test_rotation_maps_fitted_period_and_harmonic_to_fundamental(self):
+        for fundamental, expected_period in ((None, 30.5), (60.0, 61.0)):
+            with self.subTest(fundamental=fundamental):
+                fit, diagnostics = fixture()
+                fit['planets'][0].update(period=30.5, amplitude=18.0)
+                diagnostics['suspects'][0]['fundamental_period'] = fundamental
+                bundle = suggest_models(fit, diagnostics)
+                self.assertEqual(len(bundle['suggestions']), 2)
+                for suggestion in bundle['suggestions']:
+                    self.assertAlmostEqual(np.mean(suggestion['initial_positions']['Rotation Term period']),
+                                           expected_period)
+                    self.assertAlmostEqual(np.mean(suggestion['initial_positions']['Rotation Term sigma']),
+                                           18.0 / math.sqrt(2))
+                    self.assertEqual(suggestion['rotation_initialization']['source_planet'], 1)
+                    self.assertEqual(suggestion['prior_conditions']['Rotation Term period']['limits'],
+                                     [1.1, 20000.0])
+
+    def test_retained_warm_starts_use_posterior_intervals_with_original_support(self):
+        fit, diagnostics = fixture()
+        retained = {parameter['name']: parameter for parameter in fit['blocks'][1]['parameters']}
+        retained['Period 2']['value_range'] = [140.0, 170.0]
+        retained['Amplitude 2'].update(limits=[5.0, 20.0], value_range=[-5.0, 200.0])
+        retained['Phase 2']['value_range'] = [float('nan'), float('inf')]
+        retained['Eccentricity 2'].update(fixed=0.05, value_range=[0.01, 0.1])
+        fit['comparison_priors'] = {'Amplitude 2': {
+            'limits': [0.01, 100.0], 'prior': 'Uniform', 'prargs': None, 'fixed': None}}
+        original = deepcopy(fit['comparison_priors']['Amplitude 2'])
+
+        replacement = suggest_models(fit, diagnostics)['suggestions'][0]
+
+        self.assertEqual(replacement['initial_positions']['Period 1'], [140.0, 170.0])
+        self.assertEqual(replacement['initial_positions']['Amplitude 1'], [0.01, 100.0])
+        self.assertEqual(replacement['prior_conditions']['Amplitude 1'], original)
+        self.assertEqual(replacement['initial_positions']['Phase 1'], [3.96, 4.04])
+        self.assertNotIn('Eccentricity 1', replacement['initial_positions'])
+        self.assertEqual(replacement['prior_conditions']['Eccentricity 1']['fixed'], 0.05)
+        prepare_suggestion(replacement, FakeSimulation)
+
+    def test_retained_warm_starts_fall_back_for_disjoint_or_old_intervals(self):
+        fit, diagnostics = fixture()
+        retained = {parameter['name']: parameter for parameter in fit['blocks'][1]['parameters']}
+        retained['Period 2']['value_range'] = [2000.0, 3000.0]
+        replacement = suggest_models(fit, diagnostics)['suggestions'][0]
+        self.assertEqual(replacement['initial_positions']['Period 1'], [148.5, 151.5])
+        self.assertEqual(replacement['initial_positions']['Amplitude 1'], [9.9, 10.1])
+
+    def test_cycle_maps_flagged_period_and_amplitude_but_refits_phase(self):
+        fit, diagnostics = fixture()
+        diagnostics['suspects'][0].update(Origin='magnetic cycle', fundamental_period=60.0)
+        fit['planets'][0]['amplitude'] = 23.0
+        config = {'cycle_priors': {'period': [2.0, 500.0], 'amplitude': [0.1, 50.0]}}
+
+        bundle = suggest_models(fit, diagnostics, config=config)
+
+        self.assertEqual(len(bundle['suggestions']), 2)
+        for suggestion in bundle['suggestions']:
+            initialization = suggestion['cycle_initialization']
+            self.assertAlmostEqual(np.mean(suggestion['initial_positions']['Period True']), 30.0)
+            self.assertAlmostEqual(np.mean(suggestion['initial_positions']['Amplitude True']), 23.0)
+            self.assertAlmostEqual(initialization['phase'], 1.2, places=10)
+            self.assertEqual(initialization['source_planet'], 1)
+            self.assertEqual(initialization['diagnostic_period'], 60.0)
+            self.assertEqual(initialization['period_source'], 'flagged_keplerian')
+            self.assertEqual(initialization['amplitude_source'], 'flagged_keplerian')
+            self.assertAlmostEqual(initialization['phase_fit_amplitude'], 10.0, places=10)
+            self.assertEqual(suggestion['prior_conditions']['Period True']['limits'], [2.0, 500.0])
+            self.assertEqual(suggestion['prior_conditions']['Amplitude True']['limits'], [0.1, 50.0])
+            prepare_suggestion(suggestion, FakeSimulation)
+
+    def test_cycle_keeps_valid_phase_at_circular_boundary(self):
+        fit, diagnostics = fixture()
+        diagnostics['suspects'][0]['Origin'] = 'magnetic cycle'
+        for phase in (0., 2 * math.pi):
+            with self.subTest(phase=phase), patch(
+                    'astroemperor.cloak.search.fit_cycle_sinusoid', return_value={
+                        'status': 'ok', 'period': 30., 'amplitude': 10., 'phase': phase,
+                        'method': 'weighted sinusoid with instrument intercepts'}):
+                bundle = suggest_models(fit, diagnostics)
+            self.assertEqual(len(bundle['suggestions']), 2)
+            for suggestion in bundle['suggestions']:
+                low, high = suggestion['initial_positions']['Phase True']
+                self.assertTrue(0. <= low < high <= 2 * math.pi)
+                prepare_suggestion(suggestion, FakeSimulation)
+
     def test_alias_alternative_preserves_prior_and_transform(self):
         fit, diagnostics = fixture(6)
         diagnostics['suspects'][0].update(Origin='sampling alias', Period=45.0, parent_period=30.0,
@@ -273,7 +358,9 @@ class ActivityControllerTests(unittest.TestCase):
         self.assertEqual(result['uncertainty'], 0.5)
         self.assertEqual(result['status'], 'passes')
         child['logZ'] = 105
-        self.assertEqual(compare_evidence(child, parent)['status'], 'inconclusive')
+        self.assertEqual(compare_evidence(child, parent)['status'], 'passes')
+        self.assertEqual(compare_evidence(child, parent, minimum=5.,
+                                          uncertainty_multiplier=1.)['status'], 'inconclusive')
         child['converged'] = None
         self.assertEqual(compare_evidence(child, parent)['status'], 'inconclusive')
         child.update(converged=True, status='failed', logZ=120)

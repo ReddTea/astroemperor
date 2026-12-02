@@ -4,8 +4,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from astroemperor.controller.activity_inputs import stellar_information
-from astroemperor.controller.stellar_enrichment import enrich_stellar_information
+from astroemperor.cloak.activity_inputs import stellar_information
+from astroemperor.cloak.stellar_enrichment import enrich_stellar_information
 
 
 class StellarEnrichmentTests(unittest.TestCase):
@@ -19,8 +19,8 @@ class StellarEnrichmentTests(unittest.TestCase):
         return enrich_stellar_information(self.path, 'HD55693', self.root / 'AM', **kwargs)
 
     def test_both_sources_disabled_by_default(self):
-        with patch('astroemperor.controller.stellar_catalogues.read_local_stellar_metadata') as local, \
-             patch('astroemperor.controller.stellar_simbad.query_simbad_metadata') as remote:
+        with patch('astroemperor.cloak.stellar_catalogues.read_local_stellar_metadata') as local, \
+             patch('astroemperor.cloak.stellar_simbad.query_simbad_metadata') as remote:
             result = self.enrich()
         local.assert_not_called()
         remote.assert_not_called()
@@ -38,8 +38,8 @@ class StellarEnrichmentTests(unittest.TestCase):
                 'spectral_type': {'value': 'G2V', 'citation': 'spectral paper', 'bibcode': 'bib'},
                 'teff': {'value': 5000., 'unit': 'K', 'citation': 'remote ignored'},
             }}
-        with patch('astroemperor.controller.stellar_catalogues.read_local_stellar_metadata', side_effect=local), \
-             patch('astroemperor.controller.stellar_simbad.query_simbad_metadata', side_effect=remote):
+        with patch('astroemperor.cloak.stellar_catalogues.read_local_stellar_metadata', side_effect=local), \
+             patch('astroemperor.cloak.stellar_simbad.query_simbad_metadata', side_effect=remote):
             result = self.enrich(config={'stellar_catalogue': True, 'simbad': True})
         self.assertEqual(order, ['local', 'simbad'])
         self.assertEqual(result['fields']['teff']['value'], 5800.)
@@ -48,7 +48,7 @@ class StellarEnrichmentTests(unittest.TestCase):
 
     def test_saved_and_explicit_fields_precede_sources(self):
         stellar_information(self.path, explicit={'rotation_period': {'value': 20., 'citation': 'saved'}})
-        with patch('astroemperor.controller.stellar_simbad.query_simbad_metadata', return_value={
+        with patch('astroemperor.cloak.stellar_simbad.query_simbad_metadata', return_value={
                 'fields': {'rotation_period': {'value': 40., 'uncertainty': 5.},
                            'teff': {'value': 4000., 'unit': 'K'}}}) as remote:
             result = self.enrich(explicit={'rotation_period': {'value': 25., 'citation': 'user'},
@@ -61,7 +61,7 @@ class StellarEnrichmentTests(unittest.TestCase):
         self.assertIsNone(result['fields']['teff']['value'])
 
     def test_network_failure_does_not_prevent_analysis_and_is_cached(self):
-        with patch('astroemperor.controller.stellar_simbad.query_simbad_metadata', side_effect=OSError('offline')) as remote:
+        with patch('astroemperor.cloak.stellar_simbad.query_simbad_metadata', side_effect=OSError('offline')) as remote:
             first = self.enrich(config={'simbad': True})
             second = self.enrich(config={'simbad': True})
             self.assertEqual(remote.call_count, 1)
@@ -71,7 +71,7 @@ class StellarEnrichmentTests(unittest.TestCase):
             self.assertEqual(remote.call_count, 2)
 
     def test_invalid_source_field_skipped_individually(self):
-        with patch('astroemperor.controller.stellar_simbad.query_simbad_metadata', return_value={
+        with patch('astroemperor.cloak.stellar_simbad.query_simbad_metadata', return_value={
                 'status': 'ok', 'fields': {'teff': {'value': -10., 'unit': 'K'},
                                          'vsini': {'value': 2., 'unit': 'km/s'}}}):
             result = self.enrich(config={'simbad': True})
@@ -82,7 +82,7 @@ class StellarEnrichmentTests(unittest.TestCase):
     def test_simbad_primary_references_and_colour_components_survive_save(self):
         from test_stellar_simbad import MockArchive
         archive = MockArchive()
-        with patch('astroemperor.controller.stellar_simbad.urlopen', archive):
+        with patch('astroemperor.cloak.stellar_simbad.urlopen', archive):
             result = self.enrich(config={'simbad': True})
         restored = stellar_information(self.path)
         colour = restored['fields']['b_v']
@@ -93,7 +93,7 @@ class StellarEnrichmentTests(unittest.TestCase):
         self.assertIn('primary measurement', [item['source'] for item in restored['fields']['vsini']['citations']])
 
     def test_request_limit_change_invalidates_failed_cache(self):
-        with patch('astroemperor.controller.stellar_simbad.query_simbad_metadata', return_value={
+        with patch('astroemperor.cloak.stellar_simbad.query_simbad_metadata', return_value={
                 'status': 'request_budget_exhausted', 'fields': {}}) as remote:
             self.enrich(config={'simbad': True, 'simbad_config': {'max_requests': 1}})
             self.enrich(config={'simbad': True, 'simbad_config': {'max_requests': 12}})

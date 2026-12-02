@@ -280,7 +280,7 @@ class VectorisedJointAstrometryTests(unittest.TestCase):
         case = fixture.JointSimulationTests()
         case.setUp()
         self.addCleanup(case.doCleanups)
-        for mode in ('none', 'hip2_iad_recalibrated', 'catalogue'):
+        for mode in ('GDR4_ONLY', 'GDR4_HIAD', 'GDR4_HCAT'):
             with self.subTest(mode=mode), contextlib.redirect_stdout(io.StringIO()):
                 sim = case.simulation(mode)
                 sim.astrometric_noise = {'gaia': {'fit_error_scale': True},

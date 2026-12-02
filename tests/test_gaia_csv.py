@@ -215,18 +215,23 @@ class RawGaiaCSVTests(unittest.TestCase):
     def test_hipp_and_raw_gaia_are_selected_together_without_reading_gost(self):
         self.write_csv()
         hip_reference = dict(fit_reference(), ref_epoch=2448348.75)
+        years = np.linspace(-0.8, 0.8, 9)
+        angles = np.linspace(0.1, 2.8, 9)
         pd.DataFrame({
-            'BJD': [2448348.75], 'EPOCH': [0.], 'PARF': [.2],
-            'CPSI': [1.], 'SPSI': [0.], 'RES': [.1], 'SRES': [.4],
+            'BJD': 2448348.75 + 365.25 * years, 'EPOCH': years,
+            'PARF': np.cos(2 * angles), 'CPSI': np.cos(angles), 'SPSI': np.sin(angles),
+            'RES': np.full(9, .1), 'SRES': np.full(9, .4),
         }).to_csv(self.am_path / 'target_hip2.abs', sep=' ', index=False)
         (self.am_path / 'target_gost.csv').write_text('invalid unused GOST\n')
         am = DataWrapper(
             'target', read_loc=str(self.base) + '/', include=['AM'],
+            astrometry_iad_options={'HIPP2': {'input_state': 'original', 'time_scale': 'tcb',
+                                             'source': 'original synthetic Hip2 scans'}},
             astrometry_reference='GDR3', astrometry_solutions={
                 'HIPP2': hip_reference, 'GDR3': fit_reference()},
         )['AM']
         self.assertEqual(set(am['iad_sources']), {'HIPP2', 'GDR4'})
-        self.assertEqual(len(am['iad_sources']['HIPP2']['data']), 1)
+        self.assertEqual(len(am['iad_sources']['HIPP2']['data']), 9)
         self.assertEqual(len(am['iad_sources']['GDR4']['data']), 5)
         self.assertEqual(am['iad_sources']['HIPP2']['observation_kind'], 'residual')
         self.assertEqual(am['iad_sources']['GDR4']['observation_kind'], 'along_scan_position')
@@ -277,8 +282,8 @@ class RawGaiaCSVTests(unittest.TestCase):
         self.write_csv()
         reference = fit_reference()
         reference.pop('gdr4_source_id')
-        with self.assertRaisesRegex(ValueError, 'DR4 identity.*gdr4_source_id'):
-            self.load_wrapper(reference=reference)
+        am = self.load_wrapper(reference=reference)['AM']
+        self.assertEqual(am['gaia_reference_identity'], 'unresolved')
 
     def test_reactivation_clears_preparation_when_gdr4_is_disabled(self):
         self.write_csv()

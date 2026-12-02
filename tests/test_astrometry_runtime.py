@@ -1,12 +1,14 @@
 """Generated likelihood checks for independently enabled astrometry sources.
 
-The stationary source is deliberate: its exact residual prediction is zero, so
-the expected likelihood follows directly from the supplied measurement errors.
+The stationary source is deliberate: its prediction is zero. The Hip2 input
+receives the fixed BMB23 offset and dispersion, so its expected likelihood can
+be checked independently of the orbital implementation.
 No Gaia reduction solution is invented for the real GDR4 fixture here.
 """
 
 import io
 import itertools
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -26,6 +28,7 @@ from astroemperor.block_repo import (
 )
 from astroemperor.emp_model import ReddModel
 from astroemperor.qol_utils import DataWrapper
+from astroemperor.astrometry.joint_hipparcos import HIP2_HEADER
 
 
 FIELDS = ('ra', 'dec', 'parallax', 'pmra', 'pmdec')
@@ -61,8 +64,14 @@ class IndependentAstrometryRuntimeTests(unittest.TestCase):
             'RES': np.zeros(n), 'SRES': np.full(n, 0.2),
         })
         suffix = 'hip2' if name == 'HIPP2' else 'gdr4'
-        frame.to_csv(self.input_dir / ('target_' + suffix + '.abs'),
-                     sep=' ', index=False)
+        path = self.input_dir / ('target_' + suffix + '.abs')
+        with path.open('w') as stream:
+            if name == 'HIPP2':
+                native = dict(self.references[name], frame='Hipparcos-2', solution_type=5)
+                loader = dict(reference=native, source='known original synthetic Hip2 measurements',
+                              time_scale='tcb', input_state='original', published_error_scale=1.0)
+                stream.write(HIP2_HEADER + json.dumps(dict(version=1, kind='raw', loader=loader)) + '\n')
+            frame.to_csv(stream, sep=' ', index=False)
         return frame
 
     def write_catalogues(self, names):
@@ -178,12 +187,15 @@ class IndependentAstrometryRuntimeTests(unittest.TestCase):
                 for name in expected_sources:
                     report = diagnostics[name]
                     residual = np.asarray(report['residuals'], dtype=float)
-                    np.testing.assert_allclose(residual, 0.0, atol=2e-6)
+                    offset = 0.140 if name == 'HIPP2' else 0.0
+                    np.testing.assert_allclose(residual, offset, atol=2e-6)
                     n = 9 if name == 'HIPP2' else 13 if name == 'GDR4' else 5
-                    variance = 0.05 if name in ('HIPP2', 'GDR4') else 0.04 * 1.2**2
-                    expected = -0.5 * n * np.log(2 * np.pi * variance)
+                    variance = (0.05 + 2.25**2 if name == 'HIPP2' else
+                                0.05 if name == 'GDR4' else 0.04 * 1.2**2)
+                    expected_chi2 = n * offset**2 / variance
+                    expected = -0.5 * (expected_chi2 + n * np.log(2 * np.pi * variance))
                     self.assertEqual(report['ndata'], n)
-                    self.assertAlmostEqual(float(report['chi2']), 0.0, delta=1e-8)
+                    self.assertAlmostEqual(float(report['chi2']), expected_chi2, delta=1e-8)
                     self.assertAlmostEqual(float(terms[name]), expected, delta=1e-6)
                     expected_total += expected
                 self.assertAlmostEqual(float(functions['loglike_AM'](theta)),
@@ -265,8 +277,8 @@ class IndependentAstrometryRuntimeTests(unittest.TestCase):
         functions, theta, _, _ = self.generate(wrapper)
         reports = functions['loglike_AM_components'](theta, return_diagnostics=True)
         self.assertEqual(set(reports), {'HIPP2', 'GDR4'})
-        for report in reports.values():
-            np.testing.assert_allclose(report['residuals'], 0.0, atol=2e-6)
+        for name, report in reports.items():
+            np.testing.assert_allclose(report['residuals'], .140 if name == 'HIPP2' else 0., atol=2e-6)
 
     def test_absolute_gdr4_positions_need_no_reduction_solution(self):
         frame = self.write_iad('GDR4')

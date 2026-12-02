@@ -6,12 +6,14 @@ narrow node prior excludes that equivalent sky orientation.
 """
 
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 
 import kepler
 import numpy as np
 import pandas as pd
+from scipy.stats import multivariate_normal, norm
 
 from astroemperor.block_repo import (
     AstrometryJitterBlock,
@@ -27,9 +29,21 @@ from astroemperor.qol_utils import DataWrapper, get_support
 class AstrometryModelRegressionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        fixture_root = Path(__file__).resolve().parents[1] / 'docs' / 'tutorials'
-        wrapper = DataWrapper('HIP8923', read_loc=str(fixture_root) + '/',
-                              include=['RV', 'AM'])
+        fixture_source = Path(__file__).resolve().parents[1] / 'docs' / 'tutorials' / 'datafiles' / 'HIP8923'
+        temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temporary.cleanup)
+        fixture_root = Path(temporary.name)
+        copied = fixture_root / 'datafiles' / 'HIP8923'
+        shutil.copytree(fixture_source, copied)
+        cls.original_hip = pd.read_csv(copied / 'AM' / 'HIP8923_hip2.abs', sep=r'\s+')
+        cls.original_hip = cls.original_hip.loc[cls.original_hip.SRES > 0].reset_index(drop=True)
+        # These explicit conventions define a historical numerical benchmark;
+        # they do not validate the old export's physical clock or F2 scaling.
+        wrapper = DataWrapper('HIP8923', read_loc=str(fixture_root) + '/', include=['RV', 'AM'],
+                              astrometry_iad_options={'HIPP2': {
+                                  'input_state': 'original', 'time_scale': 'tcb',
+                                  'source': 'historical regression benchmark; stored errors and TCB convention',
+                              }})
         rv_data = wrapper.get_data__()
         blocks = [AstrometryKeplerianBlock(0, 1, False), OffsetBlock(3),
                   JitterBlock(3), AstrometryOffsetBlock(5),
@@ -43,8 +57,6 @@ class AstrometryModelRegressionTests(unittest.TestCase):
         model.cornums = np.zeros(3, dtype=int)
         model.switch_AM = True
 
-        temporary = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(temporary.cleanup)
         (Path(temporary.name) / 'temp').mkdir()
         script_path = Path(model.write_model(loc=temporary.name))
         namespace = {'np': np, 'pd': pd, 'kepler': kepler,
@@ -67,10 +79,23 @@ class AstrometryModelRegressionTests(unittest.TestCase):
             residual**2 / variance + np.log(variance) + np.log(2 * np.pi)))
 
     def test_am_mini_likelihood_with_current_node_convention(self):
-        am_log_likelihood = float(self.functions['loglike_AM'](
-            self.parameters.copy()))
-        combined = self.rv_log_likelihood(self.parameters) + am_log_likelihood
-        self.assertAlmostEqual(combined, -262.44492658, delta=0.01)
+        functions, theta = self.functions, self.parameters.copy()
+        orbit = functions['astrometry_iad_model'](theta)
+        state = functions['fitted_reference_state'](theta[functions['AM_OFFSET_SLICE']])
+        source = functions['IAD_SOURCES']['HIPP2']
+        residual = self.original_hip.RES.to_numpy() + .140 - functions['predict_iad'](source, orbit, state)
+        jitter = theta[functions['AM_JITTER_INDICES']['HIPP2']]
+        variance = self.original_hip.SRES.to_numpy()**2 + 2.25**2 + jitter**2
+        expected = norm.logpdf(residual, scale=np.sqrt(variance)).sum()
+        gost = functions['_prepare_gost_inputs'](orbit, functions['obs_lin_prop_PA'](state))
+        scale = theta[functions['AM_SCALAR_INDICES']['CATALOGUES']]
+        for catalogue in functions['CATALOG_SOURCES'].values():
+            prediction = catalogue['GSV'] @ gost[catalogue['mask']]
+            expected += multivariate_normal.logpdf(catalogue['observed'], mean=prediction,
+                                                    cov=catalogue['covariance'] * scale**2)
+        actual = float(functions['loglike_AM'](theta))
+        self.assertAlmostEqual(actual, expected, places=8)
+        self.assertTrue(np.isfinite(self.rv_log_likelihood(theta) + actual))
 
     def test_old_node_prior_excludes_the_equivalent_good_fit(self):
         old_node_am = float(self.functions['loglike_AM'](

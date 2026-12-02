@@ -9,9 +9,11 @@ import matplotlib.pyplot as plt
 from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.container import ErrorbarContainer
 from matplotlib.patches import Ellipse
+from matplotlib.colors import to_rgba
 import numpy as np
 import pandas as pd
 import kepler
+from astropy.time import Time
 
 from astroemperor import Simulation, canvas
 from astroemperor.block_repo import AstrometryKeplerianBlock
@@ -101,10 +103,11 @@ class AstrometryPlotTests(unittest.TestCase):
 
     @staticmethod
     def source_scatter(axis, source):
+        aliases = ('HIPP2', 'Hipparcos') if source == 'HIPP2' else ('GDR4', 'Gaia DR4')
         collections = [artist for artist in axis.collections
                        if isinstance(artist, PathCollection)
-                       and source in artist.get_label()
-                       and 'IAD' in artist.get_label()]
+                       and artist.get_array() is not None
+                       and any(name in artist.get_label() for name in aliases)]
         if len(collections) != 1:
             raise AssertionError('Expected one labelled ' + source + ' IAD scatter')
         return collections[0]
@@ -112,7 +115,8 @@ class AstrometryPlotTests(unittest.TestCase):
     def assert_source_plot(self, name, model, theta, functions, output):
         function = canvas.plot_hipparcos if name == 'HIPP2' else canvas.plot_gdr4
         figure = function(model_=model, input_theta=theta,
-                          options={'saveloc': str(output)})
+                          options={'saveloc': str(output), 'binning': 'ccd',
+                                   'residual_binning': 'ccd'})
         self.assertEqual(len(figure.axes), 2)
         left, right = figure.axes
         self.assertLess(left.get_position().x0, right.get_position().x0)
@@ -151,8 +155,10 @@ class AstrometryPlotTests(unittest.TestCase):
         raw_bars = [container for container in right.containers
                     if isinstance(container, ErrorbarContainer)][1]
         raw_segments = np.asarray(raw_bars.lines[2][0].get_segments())
-        raw_sigma = (raw_segments[:, 1, 1] - raw_segments[:, 0, 1]) / 2
-        np.testing.assert_allclose(raw_sigma, data['SRES'], atol=1e-10)
+        binned_sigma = (raw_segments[:, 1, 1] - raw_segments[:, 0, 1]) / 2
+        # Both layers use fitted measurement errors; the foreground defaults
+        # to transit means, explicitly kept at CCD resolution for this check.
+        np.testing.assert_allclose(binned_sigma, np.sqrt(report['variance']), atol=1e-10)
         self.assertFalse(any(isinstance(patch, Ellipse) for patch in left.patches))
         return figure
 
@@ -176,7 +182,7 @@ class AstrometryPlotTests(unittest.TestCase):
         full = functions['_expanded_am_theta'](theta)
         full_figure = canvas.plot_hipparcos(
             model_=model, input_theta=repr(full.tolist()),
-            options={'saveloc': str(output)})
+            options={'saveloc': str(output), 'binning': 'ccd', 'residual_binning': 'ccd'})
         np.testing.assert_allclose(
             self.residual_container(free_figure.axes[1]).lines[0].get_ydata(),
             self.residual_container(full_figure.axes[1]).lines[0].get_ydata(),
@@ -219,12 +225,25 @@ class AstrometryPlotTests(unittest.TestCase):
                           and np.asarray(artist.get_array()).shape == epochs.shape]
             self.assertTrue(candidates, 'Each panel must encode the source epochs')
             colored.append(candidates[0])
-        for artist in colored:
-            np.testing.assert_allclose(artist.get_array(), epochs)
-            self.assertEqual(artist.norm.vmin, epochs.min())
-            self.assertEqual(artist.norm.vmax, epochs.max())
-        np.testing.assert_allclose(colored[0].cmap(colored[0].norm(epochs)),
-                                   colored[1].cmap(colored[1].norm(epochs)))
+        np.testing.assert_allclose(colored[0].get_array(), epochs)
+        np.testing.assert_allclose(colored[1].get_array(), Time(epochs, format='jd', scale='tcb').jyear)
+        np.testing.assert_allclose(colored[0].cmap(colored[0].norm(colored[0].get_array())),
+                                   colored[1].cmap(colored[1].norm(colored[1].get_array())))
+        np.testing.assert_allclose(colored[0].cmap(0.), to_rgba('tab:green'))
+        np.testing.assert_allclose(colored[0].cmap(1.), to_rgba('tab:blue'))
+        override = canvas.plot_gdr4(model, theta, {
+            'saveloc': str(output), 'binning': 'ccd', 'residual_binning': 'ccd',
+            'per_planet': False, 'cmap': 'viridis'})
+        custom = []
+        for axis in override.axes:
+            artist = next(item for item in axis.collections
+                          if isinstance(item, PathCollection) and item.get_array() is not None
+                          and np.asarray(item.get_array()).shape == epochs.shape)
+            self.assertEqual(artist.cmap.name, 'viridis')
+            custom.append(artist.norm(artist.get_array()))
+        # A JD-to-Julian-year rounding difference can straddle one discrete
+        # viridis lookup bin; compare the underlying epoch fractions instead.
+        np.testing.assert_allclose(custom[0], custom[1], rtol=1e-10, atol=1e-10)
 
     def test_plotting_does_not_mutate_a_previously_loaded_likelihood(self):
         model, theta, functions, output = self.prepare(absolute=True)
@@ -236,6 +255,43 @@ class AstrometryPlotTests(unittest.TestCase):
         self.assertEqual(model.model_script_no, script_number)
         np.testing.assert_array_equal(functions['time_iad_all'], times)
         self.assertEqual(functions['loglike_AM'](theta), expected_loglike)
+
+    def test_native_single_mission_style_preserves_orbital_landmarks(self):
+        model, theta, functions, output = self.prepare(hipp=True, gdr4=False)
+        figure = canvas.plot_hipparcos(model, theta, {'saveloc': str(output)})
+        np.testing.assert_array_equal(figure.get_size_inches(), (10, 4))
+        self.assertEqual(figure.axes[1].yaxis.get_label_position(), 'right')
+        for axis in figure.axes:
+            self.assertIn('monospace', axis.xaxis.label.get_fontfamily())
+            for spine in axis.spines.values():
+                np.testing.assert_allclose(to_rgba(spine.get_edgecolor()), to_rgba('gray'))
+                self.assertEqual(spine.get_linewidth(), 3)
+        expanded = functions['_expanded_am_theta'](theta)
+        parallax = functions['AM_PLX_ref'] - expanded[functions['AM_OFFSET_SLICE']][2]
+        helpers = dict(functions)
+        helper = Path(get_support('astrometry/plot.00'))
+        exec(compile(helper.read_text(), str(helper), 'exec'), helpers)
+        expected = helpers['calc_astro_nodes'](expanded[functions['AM_KEPLER_SLICES'][0]], parallax)
+        nodes = next(line for line in figure.axes[0].lines if line.get_label() == '_nodes')
+        periapsis = next(line for line in figure.axes[0].lines if line.get_label() == '_periapsis')
+        np.testing.assert_allclose(nodes.get_xdata(), expected[0, 2:])
+        np.testing.assert_allclose(nodes.get_ydata(), expected[1, 2:])
+        np.testing.assert_allclose(periapsis.get_xdata(), [0, expected[0, 1]])
+        np.testing.assert_allclose(periapsis.get_ydata(), [0, expected[1, 1]])
+
+    def test_sky_limits_ignore_uncertainty_segments(self):
+        model, theta, _, output = self.prepare(hipp=True, gdr4=False)
+        options = {'saveloc': str(output), 'binning': 'ccd', 'residual_binning': 'ccd'}
+        first = canvas.plot_hipparcos(model, theta, options)
+        first.canvas.draw()
+        expected = np.r_[first.axes[0].get_xlim(), first.axes[0].get_ylim()]
+        model.data_AM['iad_sources']['HIPP2']['data']['SRES'] *= 1000
+        enlarged = canvas.plot_hipparcos(model, theta, options)
+        enlarged.canvas.draw()
+        actual = np.r_[enlarged.axes[0].get_xlim(), enlarged.axes[0].get_ylim()]
+        np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+        np.testing.assert_array_equal(enlarged.astrometry_data['Hipparcos']['observations'],
+                                      first.astrometry_data['Hipparcos']['observations'])
 
     def test_iad_plot_data_is_written_under_the_run_temp_directory(self):
         model, theta, functions, output = self.prepare(absolute=True)
@@ -272,8 +328,7 @@ class AstrometryPlotTests(unittest.TestCase):
         figure = canvas.plot_gdr4(
             model_=model, input_theta=theta,
             options={'saveloc': str(output), 'orbit_points': 31})
-        curve = next(line for line in figure.axes[0].lines
-                     if line.get_label() == 'Fitted orbit')
+        curve = next(line for line in figure.axes[0].lines if len(line.get_xdata()) == 31)
         source = namespace['IAD_SOURCES']['GDR4']
         times = source['data']['BJD'].to_numpy()
         start = times.min() - namespace['common_t']
@@ -295,7 +350,7 @@ class AstrometryPlotTests(unittest.TestCase):
             (True, False, (), (True, False, False)),
             (False, True, (), (False, True, False)),
             (True, True, (), (True, True, False)),
-            (True, False, ('GDR2', 'GDR3'), (False, False, True)),
+            (True, False, ('GDR2', 'GDR3'), (True, False, True)),
             (True, True, ('GDR2', 'GDR3'), (True, True, False)),
             (False, True, ('GDR2', 'GDR3'), (False, True, False)),
         )
@@ -321,6 +376,24 @@ class AstrometryPlotTests(unittest.TestCase):
         simulation.plot_all['plot'] = False
         self.assertFalse(simulation._plot_is_enabled(simulation.plot_hipparcos))
         self.assertFalse(simulation._plot_is_enabled(simulation.plot_gdr4))
+
+    def test_mission_plot_binning_options_are_independent(self):
+        simulation = Simulation()
+        other = Simulation()
+        defaults = dict(simulation.plot_astrometric_model['binning'])
+        options = (simulation.plot_astrometric_model, simulation.plot_hipparcos,
+                   simulation.plot_gdr4)
+        for index, first in enumerate(options):
+            for second in options[index + 1:]:
+                self.assertIsNot(first['binning'], second['binning'])
+        simulation.plot_gdr4['binning']['gaia'] = 'ccd'
+        simulation.plot_hipparcos['binning']['hipparcos'] = 'transit'
+        self.assertEqual(simulation.plot_astrometric_model['binning'], defaults)
+        self.assertEqual(simulation.plot_hipparcos['binning']['gaia'], defaults['gaia'])
+        self.assertEqual(simulation.plot_gdr4['binning']['hipparcos'], defaults['hipparcos'])
+        self.assertEqual(other.plot_astrometric_model['binning'], defaults)
+        self.assertEqual(other.plot_hipparcos['binning'], defaults)
+        self.assertEqual(other.plot_gdr4['binning'], defaults)
 
 
 if __name__ == '__main__':

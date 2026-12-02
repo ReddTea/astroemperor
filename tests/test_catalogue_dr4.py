@@ -7,7 +7,7 @@ import pandas as pd
 
 from astroemperor.astrometry.astrometry_inputs import _reference, require_gost_files
 from astroemperor.astrometry.catalogue_inputs import (
-    find_catalogue_table, gaia_reference_id, read_catalogue_table,
+    find_catalogue_table, gaia_reference_id, newest_catalogue_reference, read_catalogue_table,
 )
 from astroemperor.qol_utils import DataWrapper
 import test_astrometry_inputs as inputs
@@ -23,7 +23,7 @@ class DR4CatalogueInputTests(unittest.TestCase):
     write_catalogues = inputs.AstrometryInputTests.write_catalogues
     write_gost = inputs.AstrometryInputTests.write_gost
     load = inputs.AstrometryInputTests.load
-    def write_preferred(self, names=('HIPP2', 'GDR2', 'GDR3', 'GDR4'), frame=None):
+    def write_preferred(self, names=('HIPP2', 'GDR2', 'GDR3', 'GDR4'), frame=None, modern=False):
         if frame is None:
             frame = inputs.catalogue_frame(names)
             frame['source_catalog'] = [
@@ -33,9 +33,82 @@ class DR4CatalogueInputTests(unittest.TestCase):
         frame = frame.copy()
         frame['astro_pipeline'] = 3
         frame['unreliable_astrometry'] = False
-        path = self.am_directory / 'target_catalogue.hg234'
+        if modern:
+            frame['catalog'] = frame['catalog'].replace({'HIPP2': 'HIPP'})
+            frame['ref_epoch_format'] = 'jd'
+            frame['ref_epoch_timescale'] = ['tt' if name == 'HIPP' else 'tcb'
+                                           for name in frame['catalog']]
+        path = self.am_directory / ('target_hipgaia.catalogues' if modern else 'target_catalogue.hg234')
         frame.to_csv(path, sep=' ', index=False, na_rep='nan')
         return path
+
+    def test_catalogues_file_precedes_both_old_names_without_requiring_dr4(self):
+        self.write_catalogues()
+        self.write_preferred()
+        path = self.write_preferred(names=('HIPP2', 'GDR2', 'GDR3'), modern=True)
+        self.assertEqual(find_catalogue_table(self.am_directory), path)
+        table, names = read_catalogue_table(path)
+        self.assertEqual(names, ['HIPP2', 'GDR2', 'GDR3'])
+        self.assertEqual(list(table['catalog']), ['HIPP', 'GDR2', 'GDR3'])
+        self.assertEqual(table.iloc[-1]['source_id'], '3937211745905473027')
+        solutions = dict(zip(names, table.to_dict('records')))
+        self.assertEqual(newest_catalogue_reference(solutions), 'GDR3')
+
+    def test_modern_catalogue_default_uses_latest_release_and_explicit_override(self):
+        self.write_iad('HIPP2')
+        self.write_preferred(names=('HIPP2', 'GDR2', 'GDR3'), modern=True)
+        am = self.load({'hipp2_iad': True})['AM']
+        self.assertEqual(am['fit_reference_name'], 'GDR3')
+        self.assertEqual(am['AM_iref_'], 2)
+        am = self.load({'hipp2_iad': True}, reference='GDR2')['AM']
+        self.assertEqual(am['fit_reference_name'], 'GDR2')
+
+    def test_malformed_modern_catalogue_does_not_fall_back(self):
+        self.write_catalogues()
+        self.write_preferred()
+        path = self.write_preferred(names=('HIPP2', 'GDR3'), modern=True)
+        path.write_text('malformed\n')
+        self.assertEqual(find_catalogue_table(self.am_directory), path)
+        with self.assertRaises(ValueError):
+            read_catalogue_table(path)
+
+    def test_modern_catalogue_retains_legacy_epoch_compatibility(self):
+        path = self.write_preferred(names=('HIPP2', 'GDR3'), modern=True)
+        frame = pd.read_csv(path, sep=r'\s+', dtype={'ID': str, 'source_id': str})
+        frame.drop(columns=['ref_epoch_timescale', 'ref_epoch_format']).to_csv(path, sep=' ', index=False)
+        self.assertEqual(read_catalogue_table(path)[1], ['HIPP2', 'GDR3'])
+        frame['ref_epoch_timescale'] = 'invalid'
+        frame.to_csv(path, sep=' ', index=False)
+        with self.assertRaisesRegex(ValueError, 'ref_epoch_timescale'):
+            read_catalogue_table(path)
+
+    def test_modern_catalogue_dr4_has_same_quality_and_exact_identity_checks(self):
+        for key, value in [('astro_pipeline', 2), ('unreliable_astrometry', True),
+                           ('ref_epoch_timescale', 'tt'), ('source_id', '3937211745905473025.0')]:
+            path = self.write_preferred(names=('GDR4',), modern=True)
+            frame = pd.read_csv(path, sep=r'\s+', dtype={'ID': str, 'source_id': str})
+            frame[key] = value
+            frame.to_csv(path, sep=' ', index=False)
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    read_catalogue_table(path)
+
+    def test_newest_reference_checks_available_values_and_release_quality(self):
+        solutions = {name: inputs.reference_solution(name) for name in ('GDR2', 'GDR3', 'GDR4')}
+        solutions['GDR2']['ref_epoch'] = inputs.REFERENCE_EPOCHS['GDR4'] + 365
+        self.assertEqual(newest_catalogue_reference(solutions), 'GDR4')
+        solutions['GDR4']['parallax'] = np.nan
+        self.assertEqual(newest_catalogue_reference(solutions), 'GDR3')
+        solutions['GDR4'].update(parallax=20., astro_pipeline=3, unreliable_astrometry=True)
+        self.assertEqual(newest_catalogue_reference(solutions), 'GDR3')
+        solutions['GDR4']['unreliable_astrometry'] = False
+        solutions['GDR4']['source_id'] = float(3937211745905473025)
+        self.assertEqual(newest_catalogue_reference(solutions), 'GDR3')
+        solutions['GDR4']['source_id'] = '3937211745905473025'
+        self.assertEqual(newest_catalogue_reference(solutions), 'GDR4')
+        self.assertIsNone(newest_catalogue_reference({'HIPP': inputs.reference_solution('HIPP2')}))
+        self.assertEqual(newest_catalogue_reference(
+            {'HIPP': inputs.reference_solution('HIPP2')}, include_hipparcos=True), 'HIPP2')
 
     def test_hg234_is_preferred_and_anchors_at_dr4_without_adding_likelihood(self):
         self.write_iad('HIPP2')
@@ -163,14 +236,57 @@ class DR4CatalogueInputTests(unittest.TestCase):
                 row = dict(catalog=name, source_id='3937211745905473025')
                 with self.assertRaisesRegex(ValueError, 'DR4 identity'):
                     gaia_reference_id(row)
+                self.assertIsNone(gaia_reference_id(row, require_older_association=False))
                 row['gdr4_source_id'] = '3937211745905473026'
                 self.assertEqual(gaia_reference_id(row), 3937211745905473026)
+                self.assertEqual(gaia_reference_id(row, require_older_association=False),
+                                 3937211745905473026)
         with self.assertRaises(ValueError):
             gaia_reference_id(dict(catalog='GDR4', source_id=float(3937211745905473025)))
 
 
 
 class DR4CatalogueRuntimeTests(unittest.TestCase):
+    def test_dr3_coordinate_anchor_keeps_identity_unresolved_until_explicitly_associated(self):
+        fixture = modes.AstrometryModesTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        (fixture.am / 'astrometry.json').unlink()
+        rows = pd.DataFrame([
+            dict(joint.ANCHOR, catalog=name, ra=198., dec=17.5,
+                 source_id=str(gaia.SOURCE_ID + index + 1),
+                 ref_epoch=inputs.REFERENCE_EPOCHS['HIPP2' if name == 'HIPP' else name],
+                 ref_epoch_timescale='tt' if name == 'HIPP' else 'tcb')
+            for index, name in enumerate(('HIPP', 'GDR2', 'GDR3'))
+        ])
+        path = fixture.am / 'target_hipgaia.catalogues'
+        rows.to_csv(path, sep=' ', index=False)
+
+        sim = fixture.simulation('GDR4_ONLY')
+        sim.load_data('target')
+        self.assertEqual(sim.astrometry_reference['catalog'], 'GDR3')
+        self.assertEqual(sim.astrometry_reference['source_id'], str(gaia.SOURCE_ID + 3))
+        self.assertEqual(sim.astrometry_reference['gaia_reference_identity'], 'unresolved')
+        self.assertNotIn('gdr4_source_id', sim.astrometry_reference)
+        wrapper = DataWrapper('target', read_loc=str(fixture.root) + '/', include=['AM'])
+        self.assertEqual(wrapper['AM']['fit_reference_name'], 'GDR3')
+        self.assertEqual(wrapper['AM']['gaia_reference_identity'], 'unresolved')
+
+        rows['gdr4_source_id'] = str(gaia.SOURCE_ID + 128)
+        rows.to_csv(path, sep=' ', index=False)
+        with self.assertRaisesRegex(ValueError, 'source'):
+            fixture.simulation('GDR4_ONLY').load_data('target')
+        with self.assertRaisesRegex(ValueError, 'source'):
+            DataWrapper('target', read_loc=str(fixture.root) + '/', include=['AM'])
+
+        rows['gdr4_source_id'] = str(gaia.SOURCE_ID)
+        rows.to_csv(path, sep=' ', index=False)
+        sim = fixture.simulation('GDR4_ONLY')
+        sim.load_data('target')
+        self.assertEqual(sim.astrometry_reference['gaia_reference_identity'], 'verified')
+        wrapper = DataWrapper('target', read_loc=str(fixture.root) + '/', include=['AM'])
+        self.assertEqual(wrapper['AM']['gaia_reference_identity'], 'verified')
+
     def test_joint_runtime_and_parameter_centres_follow_discovered_dr4(self):
         fixture = modes.AstrometryModesTests()
         fixture.setUp()

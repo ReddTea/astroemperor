@@ -9,7 +9,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs
 
-from astroemperor.controller.stellar_simbad import ENDPOINTS, query_simbad_metadata
+from astroemperor.cloak.stellar_simbad import ENDPOINTS, query_simbad_metadata
 
 
 def tap(rows):
@@ -86,7 +86,7 @@ class SimbadMetadataTests(unittest.TestCase):
                                 io.BytesIO(b'VALUE is a reserved ADQL word; quote result aliases.'))
             return archive(request, timeout)
 
-        with patch('astroemperor.controller.stellar_simbad.urlopen', strict_archive):
+        with patch('astroemperor.cloak.stellar_simbad.urlopen', strict_archive):
             result = query_simbad_metadata('HD55693', ['vsini', 'teff'], {'enabled': True})
         self.assertEqual(result['status'], 'ok')
         self.assertEqual(result['fields']['vsini']['value'], 5.)
@@ -101,7 +101,7 @@ class SimbadMetadataTests(unittest.TestCase):
             raise HTTPError(request.full_url, 400, 'Incorrect ADQL query', {},
                             io.BytesIO(b'VALUE is reserved. ' * 1000))
 
-        with patch('astroemperor.controller.stellar_simbad.urlopen', bad_query):
+        with patch('astroemperor.cloak.stellar_simbad.urlopen', bad_query):
             result = query_simbad_metadata('HD55693', ['vsini'],
                                            {'enabled': True, 'max_response_bytes': 128})
         self.assertEqual(result['status'], 'failed')
@@ -121,7 +121,7 @@ class SimbadMetadataTests(unittest.TestCase):
                                 io.BytesIO(b'Qualified column not supported in ORDER BY.'))
             return archive(request, timeout)
 
-        with patch('astroemperor.controller.stellar_simbad.urlopen', strict_archive):
+        with patch('astroemperor.cloak.stellar_simbad.urlopen', strict_archive):
             result = query_simbad_metadata('HD55693', ['b_v'], {'enabled': True})
         self.assertEqual(result['status'], 'ok')
         self.assertAlmostEqual(result['fields']['b_v']['value'], .67)
@@ -132,7 +132,7 @@ class SimbadMetadataTests(unittest.TestCase):
         for row in archive.schema_rows:
             if row['table_name'] == 'mesFe_h' and row['column_name'] == 'teff':
                 row['unit'] = 'unit-degK'
-        with patch('astroemperor.controller.stellar_simbad.urlopen', archive):
+        with patch('astroemperor.cloak.stellar_simbad.urlopen', archive):
             result = query_simbad_metadata('HD55693', ['teff'], {'enabled': True})
         self.assertEqual(result['status'], 'ok')
         self.assertEqual(result['fields']['teff']['value'], 5800.)
@@ -140,7 +140,7 @@ class SimbadMetadataTests(unittest.TestCase):
         self.assertIsNone(result['fields']['teff']['uncertainty'])
 
     def test_disabled_by_default_makes_no_request(self):
-        with patch('astroemperor.controller.stellar_simbad.urlopen', side_effect=AssertionError('disabled')):
+        with patch('astroemperor.cloak.stellar_simbad.urlopen', side_effect=AssertionError('disabled')):
             result = query_simbad_metadata('HD55693')
         self.assertEqual(result['status'], 'disabled')
         self.assertEqual(result['attempts'], [])
@@ -148,7 +148,7 @@ class SimbadMetadataTests(unittest.TestCase):
 
     def test_supported_fields_units_references_and_b_minus_v_uncertainty(self):
         archive = MockArchive()
-        with patch('astroemperor.controller.stellar_simbad.urlopen', archive):
+        with patch('astroemperor.cloak.stellar_simbad.urlopen', archive):
             result = query_simbad_metadata('HD55693', config={'enabled': True})
         fields = result['fields']
         self.assertEqual(result['status'], 'partial')
@@ -179,7 +179,7 @@ class SimbadMetadataTests(unittest.TestCase):
     def test_france_failure_uses_harvard_and_missing_measurements_do_not(self):
         archive = MockArchive()
         archive.fail_primary = True
-        with patch('astroemperor.controller.stellar_simbad.urlopen', archive):
+        with patch('astroemperor.cloak.stellar_simbad.urlopen', archive):
             result = query_simbad_metadata('HIP54597', ['vsini'], {'enabled': True})
         self.assertEqual(result['status'], 'ok')
         self.assertEqual(result['attempts'][0]['status'], 'failed')
@@ -187,7 +187,7 @@ class SimbadMetadataTests(unittest.TestCase):
         self.assertEqual(result['fields']['vsini']['endpoint'], ENDPOINTS[1])
         archive = MockArchive()
         archive.rotation = []
-        with patch('astroemperor.controller.stellar_simbad.urlopen', archive):
+        with patch('astroemperor.cloak.stellar_simbad.urlopen', archive):
             result = query_simbad_metadata('HD55693', ['vsini'], {'enabled': True})
         self.assertEqual(result['status'], 'partial')
         self.assertIsNone(result['fields']['vsini']['value'])
@@ -196,7 +196,7 @@ class SimbadMetadataTests(unittest.TestCase):
     def test_partial_french_values_survive_later_failure_and_mirror_lookup(self):
         archive = MockArchive()
         archive.fail_rotation_primary = True
-        with patch('astroemperor.controller.stellar_simbad.urlopen', archive):
+        with patch('astroemperor.cloak.stellar_simbad.urlopen', archive):
             result = query_simbad_metadata('HD55693', ['spectral_type', 'vsini'], {'enabled': True})
         self.assertEqual(result['fields']['spectral_type']['endpoint'], ENDPOINTS[0])
         self.assertEqual(result['fields']['vsini']['endpoint'], ENDPOINTS[1])
@@ -206,7 +206,7 @@ class SimbadMetadataTests(unittest.TestCase):
     def test_unsupported_periods_radius_luminosity_and_activity_are_unavailable(self):
         fields = ['rotation_period', 'magnetic_cycle_period', 'stellar_radius', 'luminosity',
                   'rhk_prime', 'log_rhk_prime']
-        with patch('astroemperor.controller.stellar_simbad.urlopen', side_effect=AssertionError('unsupported')):
+        with patch('astroemperor.cloak.stellar_simbad.urlopen', side_effect=AssertionError('unsupported')):
             result = query_simbad_metadata('HD55693', fields, {'enabled': True})
         self.assertEqual(result['attempts'], [])
         self.assertTrue(all(result['fields'][name]['value'] is None for name in fields))
@@ -216,12 +216,12 @@ class SimbadMetadataTests(unittest.TestCase):
     def test_network_error_both_sites_nonfatal_and_request_count_bounded(self):
         archive = MockArchive()
         archive.fail_all = True
-        with patch('astroemperor.controller.stellar_simbad.urlopen', archive):
+        with patch('astroemperor.cloak.stellar_simbad.urlopen', archive):
             result = query_simbad_metadata('HD55693', config={'enabled': True})
         self.assertEqual(result['status'], 'failed')
         self.assertEqual(len(result['attempts']), 2)
         archive = MockArchive()
-        with patch('astroemperor.controller.stellar_simbad.urlopen', archive):
+        with patch('astroemperor.cloak.stellar_simbad.urlopen', archive):
             result = query_simbad_metadata('HD55693', config={'enabled': True, 'max_requests': 1})
         self.assertEqual(result['status'], 'request_budget_exhausted')
         self.assertEqual(len(archive.calls), 1)
@@ -232,7 +232,7 @@ class SimbadMetadataTests(unittest.TestCase):
                                  'unavailable')):
             archive = MockArchive()
             archive.objects = objects
-            with patch('astroemperor.controller.stellar_simbad.urlopen', archive):
+            with patch('astroemperor.cloak.stellar_simbad.urlopen', archive):
                 result = query_simbad_metadata('HD55693', config={'enabled': True})
             self.assertEqual(result['status'], status)
             self.assertEqual(len(archive.calls), 2)
@@ -243,7 +243,7 @@ class SimbadMetadataTests(unittest.TestCase):
         archive.rotation = [{'value': 2, 'upper_limit': '<', 'error': .1, 'bibcode': '2024X'},
                             {'value': 3, 'upper_limit': '', 'error': None, 'bibcode': '2023X'}]
         archive.photometry[0]['error'] = None
-        with patch('astroemperor.controller.stellar_simbad.urlopen', archive):
+        with patch('astroemperor.cloak.stellar_simbad.urlopen', archive):
             result = query_simbad_metadata('HD55693', ['vsini', 'b_v'], {'enabled': True})
         self.assertEqual(result['fields']['vsini']['value'], 3)
         self.assertIsNone(result['fields']['vsini']['uncertainty'])
@@ -254,7 +254,7 @@ class SimbadMetadataTests(unittest.TestCase):
         archive = MockArchive()
         archive.schema_rows = [row for row in archive.schema_rows
                                if not (row['table_name'] == 'mesRot' and row['column_name'] == 'vsini')]
-        with patch('astroemperor.controller.stellar_simbad.urlopen', archive):
+        with patch('astroemperor.cloak.stellar_simbad.urlopen', archive):
             result = query_simbad_metadata('HD55693', ['vsini', 'teff'], {'enabled': True})
         self.assertIsNone(result['fields']['vsini']['value'])
         self.assertEqual(result['fields']['teff']['value'], 5800)
@@ -262,15 +262,15 @@ class SimbadMetadataTests(unittest.TestCase):
 
     def test_response_bytes_rows_timeout_and_query_escaping_are_bounded(self):
         archive = MockArchive()
-        with patch('astroemperor.controller.stellar_simbad.urlopen', archive):
+        with patch('astroemperor.cloak.stellar_simbad.urlopen', archive):
             result = query_simbad_metadata("HD'55693", ['vsini'], {'enabled': True, 'timeout': 1.25})
         self.assertIn("'HD''55693'", archive.calls[1]['query'])
         self.assertTrue(all(call['timeout'] == 1.25 for call in archive.calls))
-        with patch('astroemperor.controller.stellar_simbad.urlopen', return_value=io.BytesIO(b'X' * 1025)):
+        with patch('astroemperor.cloak.stellar_simbad.urlopen', return_value=io.BytesIO(b'X' * 1025)):
             result = query_simbad_metadata('HD55693', config={'enabled': True, 'max_response_bytes': 1024})
         self.assertEqual(result['status'], 'failed')
         self.assertEqual(len(result['attempts']), 2)
-        with patch('astroemperor.controller.stellar_simbad.urlopen', side_effect=AssertionError('invalid config')):
+        with patch('astroemperor.cloak.stellar_simbad.urlopen', side_effect=AssertionError('invalid config')):
             result = query_simbad_metadata('HD55693', config={'enabled': True, 'max_requests': 0})
         self.assertEqual(result['status'], 'skipped_invalid_configuration')
 

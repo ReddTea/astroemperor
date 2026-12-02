@@ -6,6 +6,8 @@ generated likelihood is needed to verify the data contract.
 """
 
 import itertools
+import json
+import shutil
 from pathlib import Path
 import tempfile
 import unittest
@@ -85,7 +87,35 @@ class AstrometryInputTests(unittest.TestCase):
         (iad_frame(name) if frame is None else frame).to_csv(
             destination, sep=" ", index=False,
         )
+        if name == 'HIPP2':
+            loader = dict(reference=dict(reference_solution(name), frame='Hipparcos-2', solution_type=5),
+                          source='original synthetic Hip2 scans', time_scale='tcb', input_state='original')
+            header = {'version': 1, 'kind': 'raw', 'loader': loader}
+            destination.write_text('# astroemperor_hip2 ' + json.dumps(header) + '\n' + destination.read_text())
         return destination
+
+    def test_legacy_uses_fixed_recalibration_and_reuses_one_cache(self):
+        path = self.write_iad('HIPP2')
+        original = path.read_bytes()
+        am = self.load({'hipp2_iad': True}, solutions={'HIPP2': reference_solution('HIPP2')})['AM']
+        prepared = am['hipparcos_preparation']
+        raw = iad_frame('HIPP2')
+        np.testing.assert_allclose(am['df_hipp'].RES, raw.RES + 0.140, atol=1e-11)
+        np.testing.assert_allclose(am['df_hipp'].SRES**2, raw.SRES**2 + 2.25**2)
+        self.assertTrue(prepared.provenance['recalibrated'])
+        self.assertEqual(path.read_bytes(), original)
+        cache = path.with_name('target_hip2r.abs')
+        timestamp = cache.stat().st_mtime_ns
+        again = self.load({'hipp2_iad': True}, solutions={'HIPP2': reference_solution('HIPP2')})['AM']
+        self.assertEqual(cache.stat().st_mtime_ns, timestamp)
+        np.testing.assert_array_equal(am['df_hipp'].RES, again['df_hipp'].RES)
+        self.assertEqual(list(self.am_directory.glob('*.json')), [])
+
+    def test_headerless_hipparcos_requires_a_declared_input_state_and_clock(self):
+        path = self.write_iad('HIPP2')
+        path.write_text(path.read_text().split('\n', 1)[1])
+        with self.assertRaisesRegex(ValueError, 'Headerless Hipparcos.*metadata'):
+            self.load({'hipp2_iad': True}, solutions={'HIPP2': reference_solution('HIPP2')})
 
     def write_catalogues(self, names=("HIPP2", "GDR2", "GDR3"),
                          labelled=True, frame=None):
@@ -490,8 +520,13 @@ class AstrometryInputTests(unittest.TestCase):
 
     def test_legacy_hip21850_inputs_still_prepare(self):
         tests_directory = Path(__file__).resolve().parent
-        wrapper = DataWrapper("HIP21850", read_loc=str(tests_directory) + "/",
-                              include=["AM"])
+        shutil.copytree(tests_directory / 'datafiles/HIP21850', self.base / 'datafiles/HIP21850')
+        # This layout regression declares its historical fixture conventions;
+        # production headerless exports need their actual source metadata.
+        wrapper = DataWrapper("HIP21850", read_loc=str(self.base) + "/", include=["AM"],
+                              astrometry_iad_options={'HIPP2': {
+                                  'input_state': 'original', 'time_scale': 'tcb',
+                                  'source': 'legacy layout fixture with test-declared conventions'}})
         am = wrapper["AM"]
         self.assertTrue(am["use"])
         self.assertEqual(set(am["iad_sources"]), {"HIPP2"})

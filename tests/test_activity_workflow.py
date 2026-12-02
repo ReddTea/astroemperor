@@ -11,6 +11,7 @@ from unittest.mock import patch
 import numpy as np
 
 from astroemperor import Simulation
+from astroemperor.cloak.search import suggest_models
 
 
 class ActivityWorkflowTests(unittest.TestCase):
@@ -42,7 +43,7 @@ class ActivityWorkflowTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             sim = self.simulation(False)
             sim.switch_SA = True
-            with patch('astroemperor.controller.activity.analyze', side_effect=AssertionError('disabled')):
+            with patch('astroemperor.cloak.activity.analyze', side_effect=AssertionError('disabled')):
                 sim.load_data('test')
                 self.assertIsNone(sim.run_pre_analysis())
         self.assertEqual(sim.cornums, [2])
@@ -70,7 +71,7 @@ class ActivityWorkflowTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             sim = self.simulation(False)
             sim.pre_analysis_config.update(stellar_catalogue=True, simbad=True)
-            with patch('astroemperor.controller.stellar_enrichment.enrich_stellar_information') as enrich:
+            with patch('astroemperor.cloak.stellar_enrichment.enrich_stellar_information') as enrich:
                 sim.load_data('test')
         enrich.assert_not_called()
 
@@ -166,6 +167,24 @@ class ActivityWorkflowTests(unittest.TestCase):
         result = sim.activity_fit_result()
         self.assertTrue(result['configuration']['switch_dynamics'])
         self.assertFalse(result['stellar_assignment_provenance']['starmass_explicit'])
+
+    def test_snapshot_posterior_interval_survives_next_count_handoff(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            sim = self.simulation()
+            sim.load_data('test')
+            sim.add_keplerian()
+        parameter = sim.blocks__[0][0]
+        parameter.value, parameter.value_range = 19.3, [19.1, 19.5]
+        snapshot = sim.activity_fit_result()
+        snapshot['diagnostics'] = {'periodograms': [], 'suspects': []}
+        snapshot['residual_diagnostics'] = {'deterministic_residual': {
+            'periodograms': [{'id': 'residual:combined', 'kind': 'residual',
+                              'instrument': 'combined', 'candidates': [
+                                  {'period': 44., 'significant': True, 'power': .8}]}]}}
+        bundle = suggest_models(snapshot)
+        added = next(s for s in bundle['suggestions'] if s['model']['n_keplerians'] == 2)
+        self.assertEqual(added['initial_positions'][parameter.name], [19.1, 19.5])
+        self.assertEqual(added['prior_conditions'][parameter.name]['limits'], parameter.limits)
 
     def test_same_support_posterior_prior_change_is_exploratory(self):
         with contextlib.redirect_stdout(io.StringIO()):

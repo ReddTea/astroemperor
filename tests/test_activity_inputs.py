@@ -7,7 +7,7 @@ import unittest
 
 import numpy as np
 
-from astroemperor.controller.activity_inputs import (canonical_index, read_activity_rv,
+from astroemperor.cloak.activity_inputs import (canonical_index, read_activity_rv,
                                           stellar_information)
 from astroemperor.qol_utils import DataWrapper
 

@@ -7,7 +7,7 @@ import unittest
 
 import numpy as np
 
-from astroemperor.controller.activity import (
+from astroemperor.cloak.activity import (
     analyze, periodogram, save_results, sinusoidal_fit, spectral_window, suspect_periods,
 )
 

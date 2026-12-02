@@ -8,7 +8,7 @@ import unittest
 
 import numpy as np
 
-from astroemperor.controller.activity_controller import execute_suggestions, plan_model_search
+from astroemperor.cloak.search import compare_evidence, execute_suggestions, plan_model_search
 from test_activity_controller import FakeSimulation, fixture
 
 
@@ -51,16 +51,16 @@ def fitted_result(simulation, suggestion, *, converged=True, association_at=2):
                                'significant': True, 'poorly_resolved': False}]}],
         'suspects': [],
     }}
-    evidence = ([100., 110., 120., 121.] if family == 'keplerian' else [130., 140., 142., 150.])[count]
+    evidence = ([100., 110., 120., 121.] if family == 'keplerian' else [130., 140., 142., 150.])[min(count, 3)]
     result['evidence'] = {'logZ': evidence, 'error': .1, 'converged': converged, 'status': 'complete'}
     return result
 
 
 class ActivitySearchTests(unittest.TestCase):
-    def execute(self, runner, budget=None, template=None):
+    def execute(self, runner, budget=None, template=None, search_config=None):
         with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
             bundle = plan_model_search(template if template is not None else zero_template(),
-                                       config={'max_planets': 3})
+                                       config={'max_planets': 3, **(search_config or {})})
             report = execute_suggestions(
                 bundle, execute=True, simulation_factory=FakeSimulation, runner=runner,
                 output_directory=directory, output=Path(directory) / 'report.json',
@@ -167,6 +167,80 @@ class ActivitySearchTests(unittest.TestCase):
         report = self.execute(runner)
         self.assertEqual([r['model']['n_keplerians'] for r in report['runs']], [0, 1, 2, 3])
         self.assertEqual(periods[:3], [[], [30.], [30., 150.]])
+
+    def test_default_evidence_threshold_uses_three_and_accepts_equality(self):
+        parent = {'logZ': 100., 'error': .4, 'converged': True, 'status': 'complete'}
+        child = dict(parent, logZ=103.)
+        comparison = compare_evidence(child, parent)
+        self.assertEqual(comparison['minimum_log_bayes_factor'], 3.)
+        self.assertEqual(comparison['uncertainty_multiplier'], 0.)
+        self.assertEqual(comparison['status'], 'passes')
+        self.assertEqual(compare_evidence(dict(child, logZ=102.999), parent)['status'], 'fails')
+
+    def test_evidence_drives_counts_without_any_residual_peak(self):
+        new_planet_starts = []
+
+        def runner(simulation, suggestion):
+            count = suggestion['model']['n_keplerians']
+            if count:
+                new_planet_starts.append(suggestion['initial_positions'].get('Period ' + str(count)))
+            result = fitted_result(simulation, suggestion, association_at=99)
+            result['diagnostics'] = {'periodograms': [], 'suspects': []}
+            result['residual_diagnostics'] = {}
+            return result
+
+        report = self.execute(runner, {'max_planets': 5}, search_config={'max_planets': 5})
+        self.assertEqual([r['model']['n_keplerians'] for r in report['runs']], [0, 1, 2, 3])
+        self.assertEqual(new_planet_starts, [None, None, None])
+        self.assertEqual(report['runs'][-1]['branch_stop_reason'], 'evidence criterion failed')
+
+    def test_weak_or_unresolved_peaks_do_not_stop_counts_or_narrow_new_period(self):
+        for candidate_changes in ({'significant': False}, {'poorly_resolved': True}):
+            with self.subTest(candidate_changes=candidate_changes):
+                new_planet_starts = []
+
+                def runner(simulation, suggestion):
+                    count = suggestion['model']['n_keplerians']
+                    if count:
+                        new_planet_starts.append(suggestion['initial_positions'].get('Period ' + str(count)))
+                    result = fitted_result(simulation, suggestion, association_at=99)
+                    candidate = result['residual_diagnostics']['deterministic_residual']['periodograms'][0]['candidates'][0]
+                    candidate.update(candidate_changes)
+                    return result
+
+                report = self.execute(runner, {'max_planets': 5}, search_config={'max_planets': 5})
+                self.assertEqual([r['model']['n_keplerians'] for r in report['runs']], [0, 1, 2, 3])
+                self.assertEqual(new_planet_starts, [None, None, None])
+                self.assertEqual(report['runs'][-1]['comparison']['status'], 'fails')
+
+    def test_default_signal_cap_counts_keplerians_cycle_and_rotation_together(self):
+        fitted_components = []
+
+        def runner(simulation, suggestion):
+            count = suggestion['model']['n_keplerians']
+            configuration = suggestion['configuration']
+            terms = (configuration.get('my_kernel') or {}).get('terms', [])
+            rotation_count = terms.count('RotationTerm') if configuration.get('switch_celerite') else 0
+            cycle_count = int(bool(configuration.get('sinusoid')))
+            fitted_components.append((count, cycle_count, rotation_count))
+            result = fitted_result(simulation, suggestion, association_at=99)
+            result['evidence']['logZ'] = 100. + 10. * count
+            if count:
+                rotation = deepcopy(fixture()[1]['suspects'][0])
+                cycle = dict(rotation, id='cycle30', Origin='stellar magnetic cycle',
+                             classification='possible_magnetic_cycle')
+                result['diagnostics']['suspects'] = [rotation, cycle]
+            return result
+
+        report = self.execute(runner, {'max_models': 32, 'max_planets': 8, 'max_depth': 16},
+                              search_config={'max_planets': 8})
+        self.assertEqual(report['budget']['max_signals'], 5)
+        self.assertTrue(all(sum(components) <= 5 for components in fitted_components))
+        self.assertTrue(all(rotation_count <= 1 for _, _, rotation_count in fitted_components))
+        self.assertTrue({(5, 0, 0), (4, 1, 0), (4, 0, 1), (3, 1, 1)}.issubset(fitted_components))
+        combined = [r for r in report['runs'] if r['model']['family'] == 'rotation+magnetic_cycle']
+        self.assertEqual([r['model']['n_keplerians'] for r in combined], [0, 1, 2, 3])
+        self.assertEqual(report['termination'], 'queue_exhausted')
 
 
 if __name__ == '__main__':

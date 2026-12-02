@@ -3,12 +3,16 @@
 Run with ``python -m unittest discover -s tests -p 'test_rv_inputs.py'``.
 """
 
+import contextlib
+import io
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
+from astroemperor import Simulation
 from astroemperor.qol_utils import DataWrapper
 
 
@@ -25,6 +29,53 @@ class RVInputTests(unittest.TestCase):
 
     def load(self):
         return DataWrapper('target', read_loc=str(self.base) + '/', include=['RV'])
+
+    def load_simulation(self, names=None):
+        sim = Simulation()
+        sim.read_loc = str(self.base) + '/'
+        sim.include_data = ['RV']
+        sim.pre_analysis = False
+        sim.instrument_names_RV = names
+        with contextlib.redirect_stdout(io.StringIO()), \
+                patch.object(sim, 'run_pre_analysis') as pre_analysis, \
+                patch.object(sim, 'run') as run, patch.object(sim, 'autorun') as autorun:
+            sim.load_data('target')
+        pre_analysis.assert_not_called()
+        run.assert_not_called()
+        autorun.assert_not_called()
+        return sim
+
+    def test_simulation_short_labels_follow_sorted_numbered_filenames_and_flags(self):
+        # Reverse creation order; timestamps make the final RV rows interleave.
+        self.write_rvs('target_9_K04-HIR.vels', [[2457001., 10., .9]])
+        self.write_rvs('target_2_APF-CLS.vels', [[2457003., 20., .2]])
+        self.write_rvs('target_1_CARDR1.vels', [[2457002., 30., .1]])
+
+        sim = self.load_simulation()
+        self.assertEqual(sim.data_wrapper['RV']['filenames'], [
+            'target_1_CARDR1.vels', 'target_2_APF-CLS.vels', 'target_9_K04-HIR.vels'])
+        self.assertEqual(sim.instrument_names_RV, ['CARDR1', 'APF-CLS', 'K04-HIR'])
+        self.assertEqual(sim.nins__, 3)
+        np.testing.assert_array_equal(sim.my_data['Flag'], [3, 1, 2])
+        np.testing.assert_allclose(sim.my_data['eRV'], [.9, .1, .2])
+
+    def test_simulation_short_labels_require_exact_target_and_numeric_prefix(self):
+        filenames = ['target_4_COR-07DAC_G2.vels', 'target_COR07.vels',
+                     'target_1a_CARDR1.vels', 'target2_4_COR07.vels', 'other_1_CARDR1.vels']
+        for index, filename in enumerate(filenames):
+            self.write_rvs(filename, [[2457000. + index, 10., .5]])
+
+        sim = self.load_simulation()
+        expected = [filename if filename != 'target_4_COR-07DAC_G2.vels' else 'COR-07DAC_G2'
+                    for filename in sorted(filenames)]
+        self.assertEqual(sim.instrument_names_RV, expected)
+
+    def test_simulation_explicit_instrument_names_override_numbered_filenames(self):
+        self.write_rvs('target_2_APF-CLS.vels', [[2457001., 10., .5]])
+        names = ['Custom APF']
+        sim = self.load_simulation(names)
+        self.assertEqual(sim.instrument_names_RV, names)
+        self.assertIs(sim.instrument_names_RV, names)
 
     def test_single_measurement_is_one_row_and_preserves_time_and_uncertainty(self):
         self.write_rvs('target_single.vels', [[2457001.25, 12.5, 0.75]])

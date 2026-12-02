@@ -147,7 +147,7 @@ class JointSimulationTests(unittest.TestCase):
         self.catalogue = CatalogueAstrometry(
             geometry=self.hip, observed=reference, covariance=np.eye(5) + 0.08,
             operator=np.linalg.solve(weighting @ design, weighting), reference=reference,
-            provenance={'reduction': 'Hip2', 'source': 'synthetic'})
+            provenance={'reduction': 'Hip2_recalibrated', 'source': 'synthetic BMB23 catalogue'})
 
     def simulation(self, mode):
         sim = Simulation()
@@ -156,14 +156,14 @@ class JointSimulationTests(unittest.TestCase):
         sim.astrometry_mode = mode
         sim.astrometry_reference = ANCHOR.copy()
         sim.joint_astrometry_inputs = {'gaia': self.gaia}
-        if mode in ('hip2_iad_recalibrated', 'catalogue'):
+        if mode in ('GDR4_HIAD', 'GDR4_HCAT'):
             sim.joint_astrometry_inputs['hipparcos'] = (
-                self.hip if mode == 'hip2_iad_recalibrated' else self.catalogue)
+                self.hip if mode == 'GDR4_HIAD' else self.catalogue)
         return sim
 
     def test_mode_selection_and_parameter_registration(self):
-        for mode, dataset in [('none', None), ('hip2_iad_recalibrated', 'Hipparcos IAD'),
-                              ('catalogue', 'Hipparcos catalogue')]:
+        for mode, dataset in [('GDR4_ONLY', None), ('GDR4_HIAD', 'Hipparcos IAD'),
+                              ('GDR4_HCAT', 'Hipparcos catalogue')]:
             with self.subTest(mode=mode):
                 sim = self.simulation(mode)
                 sim.astrometric_noise = {'gaia': {'fit_error_scale': True},
@@ -193,24 +193,28 @@ class JointSimulationTests(unittest.TestCase):
                 self.assertTrue(np.isfinite(list(report['log_likelihood'].values())).all())
 
     def test_rejects_double_counting_and_wrong_branch(self):
-        sim = self.simulation(['hip2_iad_recalibrated', 'catalogue'])
+        sim = self.simulation(['GDR4_HIAD', 'GDR4_HCAT'])
         with self.assertRaisesRegex(ValueError, 'exactly one'):
             sim.load_data('target')
-        sim = self.simulation('catalogue')
+        sim = self.simulation('GDR4_HCAT')
         sim.joint_astrometry_inputs['hipparcos_iad'] = self.hip
         with self.assertRaisesRegex(ValueError, 'no other astrometry'):
             sim.load_data('target')
-        sim = self.simulation('catalogue')
+        sim = self.simulation('GDR4_HCAT')
         sim.astrometry_data = {'catalogues': ('GDR3',)}
         with self.assertRaisesRegex(ValueError, 'mutually exclusive'):
             sim.load_data('target')
-        sim = self.simulation('catalogue')
+        sim = self.simulation('GDR4_HCAT')
         sim.joint_astrometry_inputs['hipparcos'] = self.hip
-        with self.assertRaisesRegex(ValueError, 'standalone'):
+        with self.assertRaisesRegex(ValueError, 'recalibrated Hipparcos catalogue'):
+            sim.load_data('target')
+        sim = self.simulation('GDR4_HCAT')
+        sim.joint_astrometry_inputs['hipparcos'].provenance['reduction'] = 'Hip2'
+        with self.assertRaisesRegex(ValueError, 'BMB23 recalibrated'):
             sim.load_data('target')
 
     def test_noise_conditions_and_metadata_follow_their_mission_and_covariance_role(self):
-        sim = self.simulation('hip2_iad_recalibrated')
+        sim = self.simulation('GDR4_HIAD')
         sim.load_data('target')
         values = {'Jitter Hipp': .9, 'Jitter Gaia': .4,
                   'Jitter Scalar Hipp': 1.25, 'Jitter Scalar Gaia': 1.15}
@@ -241,7 +245,7 @@ class JointSimulationTests(unittest.TestCase):
             sim.update_model()
 
     def test_generated_priors(self):
-        sim = self.simulation('none')
+        sim = self.simulation('GDR4_ONLY')
         sim.astrometric_noise = {'gaia': {'fit_error_scale': True}}
         sim.astrometry_reference['radial_velocity_error'] = 2.
         sim.load_data('target')
@@ -273,20 +277,20 @@ class JointSimulationTests(unittest.TestCase):
         actual[jitter] = -0.1
         self.assertEqual(prior(actual), -np.inf)
 
-        sim = self.simulation('none')
+        sim = self.simulation('GDR4_ONLY')
         sim.astrometric_noise = {'gaia': {'jitter_prior': {'prior': 'LogUniform', 'limits': [0., 5.]}}}
         sim.load_data('target')
         with self.assertRaisesRegex(ValueError, 'LogUniform limits must be positive'):
             sim.prepare_joint_model(0)
 
     def test_agis_excess_noise_and_fitted_jitter_are_exclusive(self):
-        sim = self.simulation('none')
+        sim = self.simulation('GDR4_ONLY')
         self.gaia.provenance['agis_excess_noise_policy'] = 'baseline'
         sim.load_data('target')
         with self.assertRaisesRegex(ValueError, 'fixed zero Gaia jitter'):
             sim.prepare_joint_model(0)
 
-        sim = self.simulation('none')
+        sim = self.simulation('GDR4_ONLY')
         sim.astrometric_noise = {'gaia': {'fit_jitter': False, 'jitter': 0.}}
         sim.load_data('target')
         model = sim.prepare_joint_model(0)

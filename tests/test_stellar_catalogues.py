@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from astroemperor.controller.stellar_catalogues import read_local_stellar_metadata
+from astroemperor.cloak.stellar_catalogues import read_local_stellar_metadata
 
 
 class LocalStellarCatalogueTests(unittest.TestCase):

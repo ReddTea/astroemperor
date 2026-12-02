@@ -1,72 +1,70 @@
 # Joint RV, Gaia DR4 and Hipparcos
 
-Select `Simulation.astrometry_mode` before `load_data()`. The selector determines which astrometry is fitted; the joint modes share an orbit and barycentric state with the radial velocities.
+Select `Simulation.astrometry_mode` before `load_data()`. The three DR4 modes share an orbit and barycentric state with the radial velocities.
 
-| `mode` | Likelihood contributions | What Hipparcos measures |
-| --- | --- | --- |
-| `GOST` | RV, Hipparcos-2 IAD, Gaia DR2/DR3 catalogues using GOST | Legacy Hipparcos along-scan measurements |
-| `none` | RV and Gaia CCD measurements | — |
-| `hip2_iad_recalibrated` | RV, Gaia CCD measurements and recalibrated Hipparcos-2 intermediate astrometric data (IAD) | Along-scan measurements at the individual Hipparcos epochs |
-| `catalogue` | RV, Gaia CCD measurements and one standalone Hipparcos catalogue vector | The astrometric fit that the catalogue estimator would recover over the Hipparcos observing window |
-
-Python `None` remains the default automatic legacy selection and permits RV-only targets without astrometry files. The string `'none'` explicitly selects Gaia DR4 without Hipparcos. `'GOST'` explicitly selects Hipparcos-2 IAD and both Gaia DR2/DR3 catalogues, regardless of available DR4 files. Do not combine an explicit joint mode with `astrometry_data`. Use a fresh `Simulation` after building a model when comparing configurations. The deprecated `hipparcos={'mode': ...}` input remains supported; conflicting selectors raise an error.
-
-From a source checkout, install `pip install -e '.[astrometry]'` for the joint model and prepared inputs. Use `.[hipparcos]` to include HTOF for raw Hip2 Java-tool files, or `.[gaia-audit]` for ESA source-solution reproduction.
+| Mode | Likelihood contributions |
+| --- | --- |
+| `GOST` | RV + BMB23 recalibrated Hipparcos-2 IAD + Gaia DR2/DR3 catalogues using GOST |
+| `GDR4_ONLY` | RV + Gaia DR4 CCD epochs |
+| `GDR4_HCAT` | RV + Gaia DR4 CCD epochs + the five-parameter refit of the BMB23 recalibrated Hip2 epochs |
+| `GDR4_HIAD` | RV + Gaia DR4 CCD epochs + BMB23 recalibrated Hip2 IAD |
 
 ```python
 from astroemperor import Simulation
 
 sim = Simulation()
-sim.astrometry_mode = 'none'
+sim.astrometry_mode = 'GDR4_HIAD'
 sim.load_data('HIP64426')
 sim.set_engine('reddemcee')
 ```
 
+`load_data()` prepares the observations, recalibration and catalogue estimator internally. No JSON input file or manually constructed catalogue object is required. Use a fresh `Simulation` for each fitted mode. GOST uses its legacy model and never adds a separate Hipparcos catalogue likelihood on top of the Hip2 IAD.
+
+The earlier names `'none'`, `'catalogue'` and `'hip2_iad_recalibrated'` remain aliases for `GDR4_ONLY`, `GDR4_HCAT` and `GDR4_HIAD`. Python `None` keeps automatic legacy selection and RV-only support; it is different from `GDR4_ONLY`. Do not combine an explicit mode with legacy `astrometry_data` selections.
+
+Install `pip install -e '.[astrometry]'` from the checkout. Add `.[hipparcos]` for HTOF ingestion of native Java Tool files, or `.[gaia-audit]` for ESA source-solution reproduction.
+
 ## Automatic local inputs
 
-Joint inputs are populated during `load_data()` from `datafiles/<target>/AM`. Gaia discovery accepts one `*_gdr4.csv`, `*_gdr4.vot`, `*_gdr4.votable`, or `*_gdr4.xml` archive file. Hipparcos IAD discovery accepts one `Hxxxxxx.d` Java Tool file or `*_hip2.abs`. Multiple matching files are an error; select an explicit `path` in the metadata. Compatibility Gaia `.abs` files belong to the legacy reader, not the joint archive loader.
+Normal handoffs use `datafiles/<target>/RV/` and `datafiles/<target>/AM/`:
 
-Place optional loader settings and required scientific metadata in `AM/astrometry.json`. Paths are relative to that directory. For example:
+| AM product | Purpose |
+| --- | --- |
+| `<target>_hipgaia.catalogues` | Labelled native catalogue rows and the default coordinate reference |
+| `<target>_gdr4.csv` | Original Gaia DR4 CCD epoch measurements for every DR4 mode |
+| `<target>_hip2.abs` | Hip2 IAD needing BMB23 recalibration; headerless HTOF exports are accepted by `GDR4_HCAT` and `GDR4_HIAD` |
+| `<target>_gost.csv` | Predicted scan geometry, needed only by GOST |
+| `<target>_hip2r.abs` | Derived recalibrated cache, created internally and reused |
 
-```json
-{
-  "reference": {
-    "ra": 198.0, "dec": 17.5, "ref_epoch": 2457936.875,
-    "parallax": 26.0, "pmra": -581.0, "pmdec": 1.0,
-    "radial_velocity": 49.6
-  },
-  "gaia": {
-    "path": "HIP64426_gdr4.csv",
-    "expected_source_id": "3937211745905473024"
-  }
-}
-```
+Keep the original Hip2 input unchanged. The cache is a derived product, not an additional download. The importer also accepts native `Hxxxxxx.d` Java Tool files, which supply their original reference and TT epoch convention. The joint Gaia loader also accepts archive VOTables; normal EMPRESS handoffs retain the raw DR4 CSV rather than exporting a DR4 `.abs` copy.
 
-These numbers illustrate the schema; use the actual target's reference. The reference is a coordinate and space-motion anchor with RA/Dec in degrees, `ref_epoch` in JD TCB, parallax in mas, proper motions in mas per TCB Julian year (RA includes cos(dec)), and physical systemic radial velocity in km/s. Include `radial_velocity_error` to sample that velocity from an external measurement. RV instrument offsets have separate parameters. An explicitly supplied `astrometry_reference` takes precedence. Otherwise the loader uses the manifest reference, named `astrometry_solutions`, or a Gaia row in `*_catalogue.hg234` (preferred), falling back to the established `*_hipgaia.hg123` only when no new table exists. The new table uses its explicitly labelled GDR4 row as the default coordinate anchor without adding a catalogue likelihood. An invalid or ambiguous preferred table raises an error; it never silently selects an older file.
+For `GDR4_HCAT` and `GDR4_HIAD`, a headerless `<target>_hip2.abs` is assumed to be an HTOF Hipparcos-2 export that still needs BMB23 recalibration. No IAD metadata block or JSON file is required. The loader takes the native Hipparcos reference from `sim.astrometry_solutions['HIPP2']` or the local catalogue table, defaults to a five-parameter solution at J1991.25 TT, and reconstructs observation times from the native `EPOCH` offsets in Julian years before converting to TCB. The catalogue row supplies the native reference, not an extra likelihood term. Explicit loader options remain available through `sim.astrometry_iad_options['HIPP2']` or the optional `astrometry.json` file. `SRES` is used as supplied unless a documented `published_error_scale` is provided to undo prior uniform scaling.
 
-For a prepared Hipparcos `.abs` file, add a `hipparcos` mapping containing `path`, `source`, `time_scale`, `input_state` (`original` or `recalibrated`), and the actual native `reference` accepted by `load_hip2_iad`. That reference must declare `frame`, `solution_type`, `ref_epoch`, `ra`, `dec`, `parallax`, `pmra`, `pmdec`, and any acceleration/jerk coefficients required by the solution type. Supply documented prior error scaling or additional reference paths through the loader's corresponding options. Java Tool files supply their native reference and TT timing internally.
+Other input conventions can be declared in a raw Hip2 `.abs` comment header with `input_state`, `reference`, `source`, `time_scale`, and any documented `published_error_scale`. The reference includes `ra`, `dec`, `ref_epoch`, `parallax`, `pmra`, `pmdec`, `frame`, `solution_type`, and acceleration/jerk terms for seven- or nine-parameter native solutions. The reference epoch has its declared native time scale. `GOST` and the lower-level loaders retain their existing metadata requirements; provide the same information through `sim.astrometry_iad_options['HIPP2']` for GOST headerless exports or directly to lower-level loaders. Missing required files or reference values, ambiguous products and conflicting selections raise errors; the loader never selects another mode silently.
 
-For `'catalogue'`, the manifest requires a `catalogue` mapping with `source`, `reduction`, `reference`, full `covariance`, `geometry`, `estimator_covariance`, and `estimator_source`. `observed` and `estimator_design` are optional loader arguments. `geometry` is a mapping of `EpochAstrometry` constructor fields: JD TCB `times`, scan directions, parallax factors, tangent point, reference AL path, compatible covariance, provenance, and `metadata.native_years` (or supply the actual estimator design). Use the matching native reduction and weights. The geometry's `observed` array is not fitted in catalogue mode; only the standalone five-parameter vector is fitted. Automatic loading never substitutes an IAD-compressed catalogue.
+For an older HTOF export whose BJD column used a calendar-year conversion, `use_native_epochs=True` reconstructs observation dates from the original native `EPOCH` offsets and the correctly declared native reference epoch, then converts to TCB. This is the default for headerless HTOF inputs in `GDR4_HCAT` and `GDR4_HIAD` when no `time_scale` is declared. Explicit `time_scale` options retain the supplied BJD dates unless `use_native_epochs=True` is also requested. Other workflows can request native epoch reconstruction explicitly. The [v3 notebook](../../tests/AM_gdr4_v3.ipynb) includes explicit declarations for an older export, including its prior error scale.
 
-`joint_astrometry_inputs` remains a dictionary and can optionally override either required prepared dataset. Omit its `hipparcos` key in `'none'` mode. Automatic entries are refreshed when the target or mode changes; explicit overrides remain the caller's responsibility. Missing inputs raise `FileNotFoundError` naming the mode and required file or pattern. Missing metadata, ambiguous files and conflicting selections raise descriptive `ValueError`s. No remote data are fetched and no alternate mode is selected silently.
+`joint_astrometry_inputs` can still override prepared datasets. A `GDR4_HCAT` override must be a matched BMB23 recalibrated five-parameter product, not an original published Hip2 catalogue. Automatic inputs are refreshed when the target or mode changes.
 
-The `'GOST'` preset requires `*_hip2.abs`, a `*_catalogue.hg234` or `*_hipgaia.hg123` table, and `*_gost.csv`, and fits only RV and AM data. Existing `astrometry_solutions`, `astrometry_reference`, and IAD options remain available for the legacy reference conventions.
+## Catalogue reference and source identity
 
-## Preferred catalogue export
+The preferred whitespace table is `<target>_hipgaia.catalogues`. Label rows explicitly with `catalog` or `source_catalog`: `HIPP` (internally `HIPP2`), `GDR2`, `GDR3`, and future `GDR4`. Row order is immaterial; releases can be absent. The old `.hg123` and `.hg234` filenames remain readable for compatibility.
 
-`AM/<target>_catalogue.hg234` is a named whitespace table. It contains the available HIPP2, GDR2 and GDR3 rows plus a required GDR4 row. Label releases with `catalog` (`HIPP2`, `GDR2`, `GDR3`, `GDR4`) and/or `source_catalog` (`Hipparcos-2`, `Gaia_DR2`, `Gaia_DR3`, `Gaia_DR4`); both labels must agree if present. Row order and a complete four-row set are not required. A GDR4 reference must declare `astro_pipeline=3` and `unreliable_astrometry` explicitly false (`false`, `f` or `0`); missing or unknown diagnostics remain unsuitable for the automatic reference. No additional general `quality_flag` cut is imposed. Keep `ID`, `source_id`, and optional `gdr4_source_id` as exact decimal strings. The GDR4 `ref_epoch` is JD TCB; optional `ref_epoch_format` and `ref_epoch_timescale` must declare `jd` and `tcb`. Retain source units, full covariance and missing older-product fields. Position errors/covariances use RA* (RA times cos(dec)), Dec, parallax and proper-motion units, while the `ra`/`dec` reference coordinates remain degrees.
+Keep `ref_epoch` as a JD together with `ref_epoch_timescale`; it is an epoch, not a unique catalogue identifier. Original and recalibrated Hip2 products share an epoch, and releases can share epochs. RA/Dec are degrees, parallax is mas, proper motions are mas per native Julian year, and position covariance uses RA* and Dec. Preserve full native covariance and exact decimal source identifiers. The original Hipparcos row remains original; the internally derived BMB23 refit does not overwrite it.
 
-The automatic reader and explicit joint modes both prefer this export. The GDR4 row sets the reference position, motion, parallax, epoch and astrometric offset origin. The joint parallax bounds use that same reference. Explicit `astrometry_reference` or manifest reference settings still take precedence. HIPP2 residuals retain their own reduction reference. Missing HIPP2 catalogue covariance does not prevent fitting HIPP2 IAD. A reference needs no covariance unless it is selected as a catalogue measurement. Joint modelling still requires a physical systemic radial velocity; supply an evidenced reference if the GDR4 catalogue lacks it.
+The default coordinate anchor is the newest supported usable catalogue release. `sim.astrometry_reference` explicitly overrides it. Choosing an anchor does not add its measured vector or covariance as a prior or another likelihood term. The three DR4 modes never fit overlapping Gaia DR2/DR3 catalogue likelihoods alongside the DR4 epochs.
 
-Source IDs are release-specific. An earlier Gaia row's `ID` or `source_id` does not establish a DR4 association, even when its decimal value is equal. To use a named GDR2/GDR3 anchor with raw DR4 epochs, supply an evidenced `gdr4_source_id` on that anchor, or use the release-local GDR4 row. A mismatching DR4 reference is rejected. Generic physical references without identity metadata retain unresolved identity; they do not acquire a crossmatch by inference. Automatic loading never combines the new GDR4 catalogue covariance with its epochs, or adds older Gaia catalogue terms to a joint DR4 fit. The existing explicitly requested legacy catalogue/epoch combinations require their own dependence assessment.
+A GDR4 reference must have native `astro_pipeline=3`, `unreliable_astrometry` explicitly false, and JD TCB epoch metadata. Invalid or ambiguous preferred inputs raise errors. A physical reference also needs a sourced systemic radial velocity in km/s; instrument RV offsets are separate parameters. `radial_velocity_error` optionally allows that systemic velocity to vary against an external measurement.
 
-Release-day checks remain necessary: compare the final archive schema and units with the export contract, verify release-local crossmatches and the real target's epoch identity, reproduce a published single-source solution, and run the catalogue/epoch regression and scientific controls before fitting production data. No prerelease sample establishes production schema stability or a confirmed companion.
+Source identifiers are release-specific. An older Gaia reference can supply the coordinate anchor without establishing a DR4 association, even when its identifier happens to match the DR4 integer. Its identity is recorded as `unresolved`; the loader retains the older identifier and does not invent a crossmatch. An evidenced `gdr4_source_id` or a matching GDR4 reference row establishes `verified` identity. These explicit DR4 identifiers must match the epoch data; a mismatch remains an error. Generic physical references without identity metadata also remain unresolved.
+
+Release-day checks remain necessary: verify archive schema/units, source associations, and reproduction of published single-source solutions before production fits. The HIP64426 prerelease fixture demonstrates the workflow; it does not establish a confirmed companion or release stability.
 
 ## Shared trajectory and data provenance
 
 The shared astrometric state is propagated across mission epochs with perspective acceleration. The two missions constrain this state jointly through their native scan directions, reference points and parallax factors. Epoch adapters retain native JD TCB dates for space motion, catalogue estimators and calibration. Orbital elapsed times are converted once to `sim.rv_time_scale`: TDB by default, or TCB for RV timestamps declared in that scale. Periods and the phase origin follow that clock. RV dates are converted separately to TCB for barycentric space-motion propagation. Native observation objects and catalogue proper-motion/scan-year conventions remain unchanged. Each planet adds its reflex orbit to the same trajectory. Its fitted RV semi-amplitude, period, eccentricity and inclination determine the primary's linear reflex semi-major axis, and the shared parallax determines its angular size. The stellar mass enters the derived masses through the mass function. This model assumes the epoch photocentre follows the primary. A luminous companion can require additional information about its light contribution. The joint modes use `keplerian_parameterisation=0` and independent Keplerians with `switch_dynamics=False`. Other orbital parameterisations and dynamics options remain available through the established workflows.
 
-Keep the position and proper-motion anchor independent of any astrometric likelihood terms. A catalogue solution may specify the coordinate origin without adding its parallax, covariance or other data as a prior. Supply standalone Hipparcos data for the Hipparcos term. An HGCA solution incorporates Hipparcos and Gaia astrometry, and its proper motions share those data with the individual missions. Earlier Gaia solutions also overlap the DR4 epoch measurements. Fitting any of those additional astrometric terms would require an explicit joint dependence model. [Brandt (2021)](https://arxiv.org/abs/2105.11662)
+Keep the position and proper-motion anchor independent of any astrometric likelihood terms. A catalogue solution may specify the coordinate origin without adding its parallax, covariance or other data as a prior. Use either the recalibrated Hip2 epochs or their five-parameter refit in a mode; do not fit both as independent observations. An HGCA solution incorporates Hipparcos and Gaia astrometry, and its proper motions share those data with the individual missions. Earlier Gaia solutions also overlap the DR4 epoch measurements. Fitting any of those additional astrometric terms would require an explicit joint dependence model. [Brandt (2021)](https://arxiv.org/abs/2105.11662)
 
 ## Gaia DR4 epochs
 
@@ -74,24 +72,28 @@ Use `astroemperor.astrometry.joint_gaia.load_gaia_dr4` with the original epoch D
 
 `centroid_pos_error_al` supplies the baseline by default. Its variance already includes the IPD uncertainty and AGIS calibration excess. Gaia's separate AGIS source excess-noise estimate comes from a source solution, so it can include the orbital signal of interest. The default `excess_noise='exclude'` leaves that term out of the baseline. Selecting `excess_noise='baseline'` adds it as a fixed baseline contribution, on which the Gaia scale acts. This option requires `fit_jitter=False` and `jitter=0.0` for Gaia. For a source model requiring pseudocolour, supply the appropriate external differential colour correction or uncertainty against the published effective wavenumber and colour factors. The along-scan correction is `-colour_factor_al * colour_offset` with the offset in inverse microns. `colour_model='constrained'` integrates a Gaussian prior on the offset separately from measurement noise. Use `reproduce_gaia_source()` with the optional `gaiasupdate` package to audit the single-source conventions separately from the orbit fit. The local HIP64426 CSV and ESA prerelease VOTable agree across all 558 selected CCDs. [ESA Gaia source-update implementation](https://esa.github.io/gaia-supdate/_modules/gaiasupdate/epoch_astrometry.html)
 
-## Recalibrated Hipparcos-2 epochs
+## Recalibrated Hipparcos-2 epochs and cache
 
-Declare whether the source files contain the original Hip2 residuals and compatible original formal errors, or a consistently recalibrated product. For original inputs, the Brandt, Michalik & Brandt recalibration shifts the measured along-scan residual by +0.140 mas and adds 2.25 mas in quadrature to the original formal error. For recalibrated inputs, use the product's matched residuals, reference solution and errors directly. If a refit moved the reference sky path, using the old reference solution with the new residuals would change the reconstructed observations. [Brandt, Michalik & Brandt (2023)](https://academic.oup.com/rasti/article/2/1/218/7153350)
+All modes using Hip2 IAD apply the Brandt, Michalik & Brandt (2023) preparation once: undo any documented prior uniform error scaling, shift the measured along-scan observations by +0.140 mas, add 2.25 mas in quadrature to the formal errors, then refit and recenter the native reference solution. Headerless HTOF input in `GDR4_HCAT` and `GDR4_HIAD` is assumed to need this preparation; its supplied `SRES` values define the formal errors unless a prior scale is declared. Residuals and reference path move together so the reconstructed observations remain consistent. [BMB23](https://academic.oup.com/rasti/article/2/1/218/7153350)
 
-Use `astroemperor.astrometry.joint_hipparcos.load_hip2_iad()` and the original Hip2 Java-tool scan files when available. HTOF handles the reduction's rejected measurements and supported repairs for inconsistencies in the published IAD. The importer uses native Julian-year offsets from J1991.25 TT and converts them to TCB. A separate Rømer correction requires delay metadata unavailable in the Java-tool files. For prepared `.abs` files, supply the source reference and date time scale, and declare any known published error scale to undo before recalibration. When the fitted reference was a seven- or nine-parameter solution, its acceleration or jerk enters the source path used to reconstruct the observations. Supply `reference_extra_al` for any additional known reference-path term such as perspective. The physical orbit and barycentric trajectory then replace that reference path in the prediction. Uncertainty recalibration can improve the statistical model of the released IAD. Information suppressed during the Hip2 reduction can still be absent. [HTOF](https://github.com/gmbrandt/HTOF), [Brandt, Michalik & Brandt (2023)](https://academic.oup.com/rasti/article/2/1/218/7153350)
+`prepare_hip2_iad()` reuses `load_hip2_iad()` and writes `<target>_hip2r.abs` atomically. Its inline header preserves the covariance, original tangent point, full refitted reference vector/path, time conventions, source provenance and any external calibration. A fingerprint of the original source and loader settings invalidates stale caches. Reading a prepared cache hydrates it directly; the fixed corrections are not applied a second time. No JSON sidecar is created.
 
-## Standalone Hipparcos catalogue
+Native Java Tool inputs use HTOF for supported rejection/association repairs, original formal uncertainties, and Julian-year offsets from J1991.25 TT. Already recalibrated inputs must declare their state and matching reference/errors. A separate Rømer correction requires delay metadata absent from these files. Seven- and nine-parameter references retain their acceleration/jerk terms; `reference_extra_al` supports an additional documented native reference path. [HTOF](https://github.com/gmbrandt/HTOF)
 
-Use `astroemperor.astrometry.joint_hipparcos.load_hipparcos_catalogue()` and declare the catalogue reduction as `Hip1`, `Hip2`, or `Hip2_recalibrated`. Supply its full covariance and the observing epochs, scan geometry, and angular covariance associated with the catalogue estimator. Supply the reference model for those scans in the same frame and at the same native epoch as the catalogue. The catalogue order is east position (RA*), north position (Dec), parallax, east proper motion and north proper motion. The two positions are local offsets in mas. Parallax uses mas and proper motions use mas/year. This branch supports five-parameter catalogue solutions and requires a full-rank design. To construct a recalibrated catalogue from matching epochs, set `reduction='Hip2_recalibrated'` and pass `recalibrated_iad=hip_epochs`. [Leclerc et al. (2023)](https://arxiv.org/abs/2209.04210)
+## Hipparcos five-parameter refit
 
-The fixed catalogue operator maps an along-scan difference between the physical trajectory and reference sky path into catalogue-parameter differences. This includes curvature from orbital motion and changes in the barycentric trajectory across the observing window.
+`GDR4_HCAT` constructs its vector, full covariance and fixed estimator from the same recalibrated epochs used by `GDR4_HIAD`. It fits only the resulting five-parameter vector. This is a new BMB23 refit, not the original published standalone Hip2 catalogue, and the original published covariance is not substituted for the refit's covariance. It supports native five-parameter Hipparcos solutions.
+
+The estimator uses the recalibrated along-scan covariance and native scan-year design:
 
 ```text
 L_H = solve(A_H.T @ W_H @ A_H, A_H.T @ W_H)
 a_pred = a_reference + L_H @ (y_model - y_reference)
 ```
 
-Here `A_H` is the catalogue design matrix and `W_H` contains the estimator's original weights. Provide the native scan-year offsets in the geometry or pass the actual along-scan Jacobian as `estimator_design`. The fit uses only the resulting catalogue vector likelihood. The input scan geometry supports prediction and covariance propagation, so it need not contain the corresponding measured residuals. Linear compression retains the projection of curvature onto the five fitted parameters and discards components outside that design. Supply matching weights for the declared product, including any recalibration already used in its estimator. With a recalibrated catalogue, its measurement covariance must come from that same refit or a product with equivalent conventions.
+The five parameters are local east position (RA*), north position, parallax, east proper motion and north proper motion. Positions/parallax use mas and proper motions use mas/year. The finite observing window projects orbital curvature into the fitted coefficients; it is not an instantaneous proper-motion measurement. Compression retains the five fitted projections and discards the remaining residual components. The sampled noise parameters leave this estimator fixed.
+
+The lower-level `load_hipparcos_catalogue()` still supports separately supplied standalone products for explicit analysis. Such products require their actual full covariance, matching native geometry and original estimator weights. They are not the automatically selected input for `GDR4_HCAT`.
 
 ## Jitter, uncertainty scales and frame calibration
 
@@ -139,11 +141,21 @@ Log-uniform priors require strictly positive bounds. Record which reference fram
 
 ## Inspecting results and comparing models
 
-Plots use the fitted likelihood predictions, residuals and effective covariance. Gaia-only mode saves a combined orbit/residual figure and one figure per planet with the other fitted planets removed. Recalibrated Hipparcos mode uses three panels: the combined Hipparcos/Gaia sky signal in a common tangent plane, Gaia residuals, and Hipparcos residuals. Catalogue mode uses Gaia sky and residual panels plus Cholesky-whitened Hipparcos catalogue residuals in the stated five-parameter order. These whitened components account for covariance and are not five independent native parameter errors.
+Plots use the fitted likelihood predictions, residuals and effective covariance. Every DR4 mode saves a `Full model` figure and one `Planet N` figure per companion with the other fitted planets removed from its sky signal. Gaia-only and catalogue mode use two panels: the orbital sky signal and Gaia residuals. Catalogue mode adds the recalibrated Hipparcos catalogue diamond and its position/proper-motion uncertainty polygon to the sky panel. Hipparcos IAD mode adds its sky points at half opacity and a third panel for Hipparcos residuals.
 
-GOST retains its sky, Gaia catalogue and Hipparcos residual layout. All summed curves use a shared physical time grid, and nodes are displayed separately for each planet. Sky points are model-conditioned AL projections: the fitted model supplies the unmeasured cross-scan coordinate. The catalogue term is not displayed as observed Hipparcos epoch residuals.
+GOST retains its sky, Gaia catalogue and Hipparcos residual layout, plus a separate Hipparcos-only figure. Its Hipparcos catalogue overlay is a diagnostic refit of the same BMB23 IAD; it adds no independent likelihood. Catalogue polygons include position–proper-motion cross-covariances over one native year on either side of the catalogue epoch. All sky panels show the grey periapsis radius and dotted line of nodes separately for each planet. Summed curves use one shared physical time grid. Sky points are model-conditioned AL projections: the fitted model supplies the unmeasured cross-scan coordinate.
 
-`per_planet=False` disables extra companion figures. `binning='transit'` displays generalized least-squares transit means in the joint modes using the full fitted within-transit covariance; CCDs remain the likelihood inputs. A per-mission mapping such as `binning={'gaia': 'transit', 'hipparcos': 'ccd'}` is also supported for joint plots. Plot functions return the combined Figure; its `planet_figures` list holds any companion Figures. Reports record `phase_epoch_jd` together with `orbit_time_scale`.
+The shared style uses monospace text, grey frames, single-row legends for the DR4 views, and a 10×8 base canvas (10×4 for two-panel figures). Gaia and GOST epochs use a `tab:green` to `tab:blue` colormap; Hipparcos IAD uses `plasma`. Catalogue markers/polygons use green for GDR2, blue for GDR3 and red for Hipparcos.
+
+Gaia sky points default to generalized least-squares transit means, while Hipparcos sky points remain unbinned. Residual panels show the original fitted epoch residuals in grey and the binned means in colour. The default `auto` binning uses mission identifiers when available and otherwise retains individual epochs. Explicit `binning='transit'` requires those identifiers. Sky and residual binning are independent; neither changes the likelihood inputs:
+
+```python
+sim.plot_astrometric_model['binning'] = {'gaia': 'transit', 'hipparcos': 'ccd'}
+sim.plot_astrometric_model['residual_binning'] = 'transit'
+sim.plot_astrometric_model['per_planet'] = False  # only the full model
+```
+
+Use `sim.plot_gdr4` for Gaia-only mode and `sim.plot_hipparcos` for the separate legacy Hipparcos view. The public `astroemperor.canvas.plot_AstrometricModel`, `plot_gdr4` and `plot_hipparcos` functions accept the same options and return their Figure. Joint full-model Figures expose their companion views in `planet_figures`. Reports record `phase_epoch_jd` together with `orbit_time_scale`.
 
 `sim.joint_astrometry_report()` reports the selected mode, active datasets, likelihood contributions, priors and noise values, and data and calibration provenance for the fitted point. Use `sim.prepare_joint_model(n_planets=1)` and pass a free-parameter vector to the report to inspect a point without sampling. After sampling, `restore/joint_astrometry.json` records the report alongside the normal posterior outputs. Sampled jitter and scale parameters appear with the other parameters in the normal posterior summaries. Likelihood contributions can also help diagnose a frame mismatch or inconsistent uncertainty convention.
 

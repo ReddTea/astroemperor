@@ -2,9 +2,11 @@
 
 from dataclasses import replace
 from importlib.util import find_spec
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
+from unittest.mock import patch
 
 import numpy as np
 from numpy.testing import assert_allclose
@@ -12,8 +14,10 @@ import pandas as pd
 from astropy.time import Time
 from scipy.linalg import cholesky, solve_triangular
 
-from astroemperor.astrometry.joint_astrometry import CATALOGUE_ORDER, predict_al
-from astroemperor.astrometry.joint_hipparcos import load_hip2_iad, load_hipparcos_catalogue
+from astroemperor.astrometry.joint_astrometry import CATALOGUE_ORDER, FrameCalibration, predict_al
+from astroemperor.astrometry.joint_hipparcos import (
+    HIP2_HEADER, load_hip2_iad, load_hipparcos_catalogue, prepare_hip2_iad, write_hip2_iad,
+)
 
 
 def scans():
@@ -60,6 +64,105 @@ class HipparcosJointTests(TestCase):
         self.addCleanup(directory.cleanup)
         self.tmp_path = Path(directory.name)
         self.scans = scans()
+
+    def write_inline(self, **options):
+        path = self.tmp_path / 'target_hip2.abs'
+        loader = dict(reference=reference(), source='original repaired Hip21 fixture',
+                      time_scale='tcb', input_state='original', published_error_scale=1.1)
+        loader.update(options)
+        with path.open('w') as stream:
+            stream.write(HIP2_HEADER + json.dumps(dict(version=1, kind='raw', loader=loader)) + '\n')
+            self.scans.to_csv(stream, sep=' ', index=False)
+        return path
+
+    def test_inline_metadata_recalibrates_once_and_preserves_original_file(self):
+        path = self.write_inline()
+        original = path.read_bytes()
+        prepared = prepare_hip2_iad(path)
+        cache = self.tmp_path / 'target_hip2r.abs'
+        self.assertTrue(cache.is_file())
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(list(self.tmp_path.glob('*.json')), [])
+        assert_allclose(prepared.covariance, self.scans.SRES**2 / 1.1**2 + 2.25**2)
+        timestamp = cache.stat().st_mtime_ns
+        with patch('astroemperor.astrometry.joint_hipparcos._recalibrate_hip2',
+                   side_effect=AssertionError('cache must not be recalibrated')):
+            restored = prepare_hip2_iad(path)
+            direct = load_hip2_iad(cache)
+        self.assertEqual(cache.stat().st_mtime_ns, timestamp)
+        for data in (restored, direct):
+            for field in ('times', 'scan_ra', 'scan_dec', 'parallax_factor', 'observed',
+                          'covariance', 'reference_al', 'transit_id'):
+                np.testing.assert_array_equal(getattr(data, field), getattr(prepared, field))
+            np.testing.assert_array_equal(data.metadata['reference_vector'],
+                                          prepared.metadata['reference_vector'])
+            np.testing.assert_array_equal(data.metadata['native_years'],
+                                          prepared.metadata['native_years'])
+            self.assertEqual(data.provenance['fixed_recalibration'], prepared.provenance['fixed_recalibration'])
+        self.assertGreater(np.linalg.norm(prepared.metadata['reference_vector'][:2]), 0)
+        self.assertEqual(prepared.provenance['original_reference']['pmra'], reference()['pmra'])
+        self.assertEqual(restored.provenance['original_reference'], prepared.provenance['original_reference'])
+
+    def test_native_epoch_reconstruction_does_not_trust_calendar_jd(self):
+        self.scans['BJD'] += 0.19
+        native = dict(reference(), time_scale='tt')
+        path = self.write_inline(reference=native, time_scale='utc', use_native_epochs=True)
+        prepared = prepare_hip2_iad(path)
+        expected = Time(native['ref_epoch'] + 365.25 * self.scans.EPOCH.to_numpy(),
+                        format='jd', scale='tt').tcb.jd
+        np.testing.assert_array_equal(prepared.times, expected)
+        self.assertTrue(prepared.provenance['native_epoch_reconstruction'])
+        np.testing.assert_array_equal(prepare_hip2_iad(path).times, expected)
+
+    def test_cache_roundtrip_preserves_full_covariance_and_reference_path(self):
+        covariance = np.diag(self.scans.SRES**2) + 0.03 * np.ones((len(self.scans), len(self.scans)))
+        rows = self.scans.copy()
+        rows['SRES'] = np.sqrt(covariance.diagonal())
+        prepared = load_abs(self.tmp_path, rows, covariance=covariance,
+                            reference_extra_al=0.02 * rows.EPOCH**2)
+        calibration = FrameCalibration(np.ones((len(rows), 1)), [0.1], [[0.4]],
+                                       dict(source='external fixture', release='Hip2', frame='ICRS'))
+        prepared = replace(prepared, calibration=calibration,
+                           fixed_signal=np.linspace(0.1, 0.2, len(rows)),
+                           parallax_factor_radial=np.linspace(-0.3, 0.3, len(rows)))
+        path = self.tmp_path / 'exact_hip2r.abs'
+        write_hip2_iad(path, prepared)
+        restored = load_hip2_iad(path)
+        for field in ('times', 'observed', 'covariance', 'reference_al', 'fixed_signal',
+                      'parallax_factor_radial', 'scan_ra', 'scan_dec', 'transit_id'):
+            np.testing.assert_array_equal(getattr(restored, field), getattr(prepared, field))
+        np.testing.assert_array_equal(restored.calibration.design, calibration.design)
+        np.testing.assert_array_equal(restored.calibration.mean, calibration.mean)
+        np.testing.assert_array_equal(restored.calibration.covariance, calibration.covariance)
+        state = [*prepared.tangent_point, 31., -181., 70., 12., prepared.provenance['reference_epoch']]
+        np.testing.assert_array_equal(predict_al(restored, state), predict_al(prepared, state))
+
+    def test_source_and_option_changes_invalidate_cache(self):
+        path = self.write_inline()
+        first = prepare_hip2_iad(path)
+        changed_options = prepare_hip2_iad(path, published_error_scale=1.3)
+        self.assertFalse(np.array_equal(first.covariance, changed_options.covariance))
+        self.scans.loc[0, 'RES'] += 0.7
+        self.write_inline()
+        changed_source = prepare_hip2_iad(path)
+        self.assertFalse(np.array_equal(first.observed, changed_source.observed))
+        np.testing.assert_array_equal(first.covariance, changed_source.covariance)
+
+    def test_inline_states_and_cache_overrides_cannot_double_apply_corrections(self):
+        path = self.write_inline()
+        with self.assertRaisesRegex(ValueError, 'input_state conflicts'):
+            load_hip2_iad(path, input_state='recalibrated')
+        prepare_hip2_iad(path)
+        cache = self.tmp_path / 'target_hip2r.abs'
+        with self.assertRaisesRegex(ValueError, 'input_state conflicts'):
+            load_hip2_iad(cache, input_state='original')
+        with self.assertRaisesRegex(ValueError, 'overrides conflict'):
+            load_hip2_iad(cache, published_error_scale=1.1)
+        with self.assertRaisesRegex(ValueError, 'must not overwrite'):
+            prepare_hip2_iad(path, cache_path=path)
+        path.write_text(HIP2_HEADER + '{broken\n' + self.scans.to_csv(sep=' ', index=False))
+        with self.assertRaisesRegex(ValueError, 'Invalid inline'):
+            load_hip2_iad(path)
 
     def test_recalibrated_path_and_residual_are_consistent(self):
         for solution_type in (5, 7, 9):
