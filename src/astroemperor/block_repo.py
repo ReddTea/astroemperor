@@ -433,6 +433,42 @@ def AstrometryJitterBlock(number=None, sources=None):
     return Parameter_Block(my_params, block_attributes)
 
 
+def physical_astrometry_offset_limits(limits, reference, *, extend_default=False):
+    """Intersect offset support with the physical reference-minus-offset state.
+
+    Limits are in mas; the reference declination is in degrees.  Keep existing
+    narrower bounds and move physical boundaries inward for floating-point
+    proposals.  Explicit user conditions may subsequently replace these defaults.
+    """
+    result = [list(bound) for bound in limits]
+    if reference is None:
+        return result
+    parallax = float(reference['parallax'])
+    dec = float(reference['dec'])
+    if not np.isfinite([parallax, dec]).all():
+        raise ValueError('Astrometry reference declination and parallax must be finite')
+    # A noisy catalogue parallax can be negative. Extend only default support,
+    # never an explicitly supplied prior, if it has no physical overlap.
+    if extend_default and parallax <= result[2][0]:
+        width = result[2][1] - result[2][0]
+        result[2][0] = min(parallax - width,
+                           np.nextafter(np.nextafter(parallax, -np.inf), -np.inf))
+        if not np.isfinite(result[2][0]):
+            raise ValueError('Cannot construct finite default limits for reference parallax')
+    result[2][1] = min(result[2][1], np.nextafter(parallax, -np.inf))
+    # Offset DE is subtracted from the reference; moving the declination
+    # boundary inward before converting also handles rounding near the poles.
+    lower = (dec - np.nextafter(90., -np.inf)) * 3_600_000.
+    upper = (dec - np.nextafter(-90., np.inf)) * 3_600_000.
+    result[1][0] = max(result[1][0], np.nextafter(lower, np.inf))
+    result[1][1] = min(result[1][1], np.nextafter(upper, -np.inf))
+    for index, name in ((1, 'Offset DE'), (2, 'Offset PLX')):
+        if result[index][0] >= result[index][1]:
+            raise ValueError(f'{name} default limits have no physical overlap with the reference; '
+                             'provide a suitable prior range')
+    return result
+
+
 def JointAstrometryParameters(reference, datasets, noise):
     """Create the shared astrometric state and per-mission noise parameters."""
     if not isinstance(noise, dict) or set(noise) - {'gaia', 'hipparcos'}:
@@ -442,6 +478,7 @@ def JointAstrometryParameters(reference, datasets, noise):
     bounds = [(-1000., 1000.), (-1000., 1000.),
               (parallax - max(1000., 10 * parallax), np.nextafter(parallax, -np.inf)),
               (-100., 100.), (-100., 100.)]
+    bounds = physical_astrometry_offset_limits(bounds, reference)
     for parameter, limits in zip(offset, bounds):
         parameter.limits = list(limits)
     offset[3].unit = offset[4].unit = 'mas/yr'
@@ -861,9 +898,12 @@ class SmartSetter(object):
 
 
     def set_AstrometryOffset(self, b, *args, **kwargs):
-        #lims, priors, prargs = [], [], []
-        off_lims = [-1e1, 1e1]
-        lims = [off_lims, off_lims, off_lims, off_lims, off_lims]  # hip, gaia
+        am = self.data_AM or {}
+        reference = am.get('fit_reference')
+        lims = physical_astrometry_offset_limits(
+            [[-10., 10.] for _ in range(5)], reference, extend_default=True)
+        if reference is not None:
+            lims[2][1] = np.nextafter(float(reference['parallax']), -np.inf)
         priors = ['Uniform', 'Uniform', 'Uniform', 'Uniform', 'Uniform']
         prargs = [[], [], [], [], []]
 

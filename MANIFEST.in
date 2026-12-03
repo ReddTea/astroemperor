@@ -9,6 +9,7 @@ include src/astroemperor/support/priors/*.prior
 include src/astroemperor/support/astrometry/*
 include src/astroemperor/support/*.scr
 
+prune manuscript
 exclude Private/
 exclude tests/datalogs/*
 exclude site/

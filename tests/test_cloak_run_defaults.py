@@ -289,13 +289,34 @@ class CloakNativeRunDefaultsTests(unittest.TestCase):
                                        [np.pi / 2 - .1, np.pi / 2 + .1])
             np.testing.assert_allclose(initials[f'Omega {number}'], [np.pi - .1, np.pi + .1])
         for name in ('Offset RA*', 'Offset DE', 'Offset PLX', 'Offset pm RA*', 'Offset pm DE'):
-            self.assertEqual(priors[name]['limits'], [-100., 100.])
+            expected = [-100., np.nextafter(ANCHOR['parallax'], -np.inf)] if name == 'Offset PLX' else [-100., 100.]
+            self.assertEqual(priors[name]['limits'], expected)
             self.assertEqual(initials[name], [-.1, .1])
         self.assertEqual(priors['Jitter Gaia']['limits'], [0., 5.])
         parameters = {p.name: p for block in sim.blocks__ for p in block}
         self.assertEqual(parameters['Jitter Scalar Gaia'].fixed, 1.)
         self.assertNotIn('Jitter Scalar Gaia', priors)
         completed = complete_suggestion(sim, {'prior_conditions': {}, 'initial_positions': {}})
+        wide = {'prior_conditions': {'Offset PLX': {'limits': [-100., 100.], 'prior': 'Uniform',
+                                                   'prargs': np.log(1. / 200.), 'fixed': None}},
+                'initial_positions': {'Offset PLX': [50., 80.]},
+                'parent_evidence': {'status': 'unfitted'}}
+        constrained = complete_suggestion(sim, wide)
+        self.assertEqual(constrained['prior_conditions']['Offset PLX']['limits'],
+                         [-100., np.nextafter(ANCHOR['parallax'], -np.inf)])
+        self.assertAlmostEqual(constrained['prior_conditions']['Offset PLX']['prargs'],
+                               np.log(1. / (100. + np.nextafter(ANCHOR['parallax'], -np.inf))))
+        self.assertEqual(constrained['initial_positions']['Offset PLX'],
+                         [50., np.nextafter(ANCHOR['parallax'], -np.inf)])
+        self.assertEqual(constrained['physical_prior_adjustments'][0]['original_limits'], [-100., 100.])
+        self.assertEqual(wide['prior_conditions']['Offset PLX']['limits'], [-100., 100.])
+        no_overlap = deepcopy(wide)
+        no_overlap['prior_conditions']['Offset PLX']['limits'] = [70., 100.]
+        with self.assertRaisesRegex(ValueError, 'no physical overlap'):
+            complete_suggestion(sim, no_overlap)
+        wide['parent_evidence']['status'] = 'converged'
+        with self.assertRaisesRegex(ValueError, 'refit a baseline'):
+            complete_suggestion(sim, wide)
         self.assertEqual(completed['initial_positions']['Eccentricity 2'], [0., .1])
         np.testing.assert_allclose(completed['initial_positions']['Inclination 2'],
                                    [np.pi / 2 - .1, np.pi / 2 + .1])
@@ -365,7 +386,8 @@ class CloakNativeRunDefaultsTests(unittest.TestCase):
                                    [np.pi / 2 - .1, np.pi / 2 + .1])
         np.testing.assert_allclose(parameters['Omega 1'].init_pos, [np.pi - .1, np.pi + .1])
         for name in ('Offset RA*', 'Offset DE', 'Offset PLX', 'Offset pm RA*', 'Offset pm DE'):
-            self.assertEqual(parameters[name].limits, [-100., 100.])
+            expected = [-100., np.nextafter(ANCHOR['parallax'], -np.inf)] if name == 'Offset PLX' else [-100., 100.]
+            self.assertEqual(parameters[name].limits, expected)
             self.assertEqual(parameters[name].init_pos, [-.1, .1])
         self.assertEqual(parameters['Jitter Gaia'].limits, [0., 5.])
         self.assertIsNone(parameters['Jitter Gaia'].fixed)

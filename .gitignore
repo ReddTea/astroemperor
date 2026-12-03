@@ -16,6 +16,9 @@ MANIFEST
 # Ignore Private files
 Private
 
+# Keep unpublished paper drafts local
+/manuscript/
+
 # Ignore docs build
 site/
 *.zip

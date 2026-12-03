@@ -8,7 +8,7 @@ import pandas as pd
 
 from astroemperor import param_repo
 from astroemperor.block_repo import (
-    JitterBlock, MOAVBlock, OffsetBlock, SAIBlock, SmartSetter,
+    AstrometryOffsetBlock, JitterBlock, MOAVBlock, OffsetBlock, SAIBlock, SmartSetter,
 )
 from astroemperor.emp_model import Parameter, Parameter_Block, ReddModel
 from astroemperor.param_repo import ParameterLayout
@@ -51,6 +51,25 @@ class ParameterLayoutTests(unittest.TestCase):
 
 
 class ParameterFactoryTests(unittest.TestCase):
+    def test_astrometry_offset_defaults_respect_reference_and_poles(self):
+        for dec, parallax in ((89.999999, 2.), (-89.999999, -2.)):
+            with self.subTest(dec=dec, parallax=parallax):
+                block = AstrometryOffsetBlock(5)
+                setter = SmartSetter(None, {'fit_reference': {'dec': dec, 'parallax': parallax}})
+                setter(block)
+                self.assertEqual(block[0].limits, [-10., 10.])
+                self.assertLess(block[2].limits[1], parallax)
+                self.assertGreater(parallax - block[2].limits[1], 0.)
+                low, high = block[1].limits
+                self.assertGreater(dec - high / 3_600_000., -90.)
+                self.assertLess(dec - low / 3_600_000., 90.)
+        block = AstrometryOffsetBlock(5)
+        SmartSetter(None, {'fit_reference': {'dec': 0., 'parallax': 18.025}})(block)
+        self.assertEqual(block[2].limits, [-10., np.nextafter(18.025, -np.inf)])
+        SmartSetter(None, {'fit_reference': {'dec': 0., 'parallax': -11.}})(block)
+        self.assertEqual(block[2].limits[0], -31.)
+        self.assertLess(block[2].limits[1], -11.)
+
     def test_parameter_instances_own_default_lists_and_keep_metadata(self):
         first = param_repo.make_parameter(param_repo.dPhase)
         second = param_repo.make_parameter(param_repo.dPhase)

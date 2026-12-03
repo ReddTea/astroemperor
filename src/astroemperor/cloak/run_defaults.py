@@ -9,6 +9,8 @@ import re
 
 import numpy as np
 
+from ..block_repo import physical_astrometry_offset_limits
+
 
 def _merge(base, changes):
     result = deepcopy(base)
@@ -136,7 +138,12 @@ def parameter_defaults(simulation, kmax=None):
                 limits = [0.0, 2 * np.pi]
                 initials[name] = [np.pi - 0.1, np.pi + 0.1]
             elif name in ('Offset RA*', 'Offset DE', 'Offset PLX', 'Offset pm RA*', 'Offset pm DE'):
-                limits = [-100.0, 100.0]
+                reference = ((getattr(simulation, 'data_AM', None) or {}).get('fit_reference')
+                             or getattr(simulation, 'astrometry_reference', None))
+                offset_names = ('Offset RA*', 'Offset DE', 'Offset PLX', 'Offset pm RA*', 'Offset pm DE')
+                limits = physical_astrometry_offset_limits(
+                    [[-100., 100.] for _ in offset_names], reference,
+                    extend_default=True)[offset_names.index(name)]
                 initials[name] = [-0.1, 0.1]
             elif getattr(parameter, 'noise_kind', None) == 'jitter':
                 limits = [0.0, 5.0]
@@ -165,6 +172,42 @@ def complete_suggestion(simulation, suggestion):
         declaration = declarations.get(name, declarations.get(re.sub(r' \d+$', '', name), {}))
         attrs = _merge(attrs, declaration)
         result['prior_conditions'].setdefault(name, attrs)
+    # An unfitted handoff is an initial template, not an evidence comparison.
+    # Make its physical truncation explicit. A previously fitted prior must not
+    # be silently changed, as its evidence has a different normalization.
+    reference = ((getattr(simulation, 'data_AM', None) or {}).get('fit_reference')
+                 or getattr(simulation, 'astrometry_reference', None))
+    if reference is not None:
+        names = ('Offset RA*', 'Offset DE', 'Offset PLX', 'Offset pm RA*', 'Offset pm DE')
+        for index in (1, 2):
+            name = names[index]
+            prior = result['prior_conditions'].get(name)
+            if not prior or prior.get('limits') is None:
+                continue
+            bounds = [[-np.inf, np.inf] for _ in names]
+            bounds[index] = list(prior['limits'])
+            physical = physical_astrometry_offset_limits(bounds, reference)[index]
+            if physical != list(prior['limits']):
+                if result.get('parent_evidence', {}).get('status') != 'unfitted':
+                    raise ValueError(f'{name} saved prior crosses a physical boundary; '
+                                     'refit a baseline with a physical prior before comparing evidence')
+                fixed = prior.get('fixed')
+                if fixed is not None and not physical[0] <= fixed <= physical[1]:
+                    raise ValueError(f'{name} fixed value is outside physical support')
+                original = list(prior['limits'])
+                prior['limits'] = physical
+                if prior.get('prior') == 'Uniform':
+                    prior['prargs'] = float(np.log(1. / (physical[1] - physical[0])))
+                result.setdefault('physical_prior_adjustments', []).append(
+                    {'parameter': name, 'original_limits': original, 'limits': physical,
+                     'reason': 'unfitted template intersected with physical astrometry support'})
+                interval = result['initial_positions'].get(name)
+                if interval is not None:
+                    interval = [max(interval[0], physical[0]), min(interval[1], physical[1])]
+                    if interval[0] < interval[1]:
+                        result['initial_positions'][name] = interval
+                    else:
+                        result['initial_positions'].pop(name)
     for name, interval in initials.items():
         prior = result['prior_conditions'].get(name, {})
         limits = prior.get('limits')
