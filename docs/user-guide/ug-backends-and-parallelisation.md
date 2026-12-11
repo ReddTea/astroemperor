@@ -71,3 +71,17 @@ sim.backend_bool = False
 In vectorised mode, `multiprocess_method` and `cores__` do not control likelihood evaluation. Plotting can still use `cores__` independently.
 
 The vectorised implementations live in `astroemperor.support.vectorised`; generated scripts import their batch models, likelihoods, and priors from this package.
+
+## Optional Numba astrometric backend
+
+Install the optional dependencies with `pip install 'astroemperor[numba]'`, then select:
+
+```python
+sim.set_engine('reddemcee')
+sim.engine_config['vectorised'] = True
+sim.astrometry_backend = 'numba'  # default: 'numpy'
+```
+
+The compiled path currently supports `GDR4_ONLY` with diagonal measurement covariance and no calibration terms. Other joint modes, dense covariance, or calibration terms issue a warning and retain the NumPy implementation. Selecting Numba without installing its optional dependency gives an installation error.
+
+The existing Kepler solver and scalar diagnostics are unchanged. Numba fuses the trajectory and diagonal Gaussian calculations, uses one thread with `fastmath=False`, and caches compiled code. The first call can take longer because of compilation; subsequent calls reuse it. This works with both transit binning and transit orbital acceleration and does not change their data/noise semantics. Select `'numpy'` to restore the default implementation.

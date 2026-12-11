@@ -3,7 +3,7 @@
 # -*- coding: utf-8 -*-
 
 # Metadata about the package
-__version__ = '1.1.2'
+__version__ = '1.1.3'
 __name__ = 'astroemperor'
 __url__ = "https://astroemperor.readthedocs.io"
 
