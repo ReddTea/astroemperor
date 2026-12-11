@@ -38,6 +38,7 @@ Repository = "https://github.com/ReddTea/astroemperor/"
 Issues = "https://github.com/ReddTea/astroemperor/issues"
 
 [project.optional-dependencies]
+numba = ["astropy", "numba>=0.59"]
 astrometry = ["astropy"]
 hipparcos = ["astropy", "htof"]
 gaia-audit = ["astropy", "gaiasupdate"]

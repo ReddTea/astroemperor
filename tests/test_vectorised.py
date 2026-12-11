@@ -114,6 +114,14 @@ class VectorisedModelTests(unittest.TestCase):
         np.testing.assert_allclose(likelihood(points[:1]), expected[:1], atol=atol)
         self.assertEqual(likelihood(points[:0]).shape, (0,))
         if 'my_model_vectorised' in runtime:
+            if 'RVModel' in runtime:
+                self.assertIs(runtime['my_model_vectorised'], runtime['RVModel'])
+                self.assertEqual(runtime['RVModel'].__code__.co_argcount, 1)
+                self.assertEqual(runtime['RVModel'].__code__.co_filename, '<generated test model>')
+                for name, function in runtime.items():
+                    if name.startswith('_rv_keplerian'):
+                        self.assertEqual(function.__code__.co_argcount, 1)
+                        self.assertEqual(function.__code__.co_filename, '<generated test model>')
             prediction, variance = runtime['my_model_vectorised'](points)
             for index, row in enumerate(points):
                 scalar_model, scalar_variance = runtime['my_model'](row)
@@ -134,6 +142,14 @@ class VectorisedModelTests(unittest.TestCase):
                     [KeplerianBlock(parameterisation, 1, False), OffsetBlock(2), JitterBlock(2)],
                     values + [1., -2., .4, .7])
                 self.assert_parity(runtime, points)
+
+    def test_mixed_keplerian_parameterisations_use_their_own_embedded_helpers(self):
+        runtime, points = self.runtime(
+            [KeplerianBlock(0, 1, False), KeplerianBlock(2, 2, False),
+             OffsetBlock(2), JitterBlock(2)],
+            [4.23, 55., .7, .08, 1.2, np.log(17.), 1., 1., .2, .1,
+             1., -2., .4, .7])
+        self.assert_parity(runtime, points)
 
     def test_c_backed_keplerians(self):
         for parameterisation in range(5):

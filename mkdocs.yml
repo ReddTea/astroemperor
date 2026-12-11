@@ -23,6 +23,7 @@ nav:
       - 51 Peg advanced: tutorials/02_51Peg_advanced.ipynb
       - GJ699 modelling: tutorials/03_GJ699_modeling.ipynb
       - Astrometry with Hipparcos and Gaia DR2/DR3: tutorials/04_Astrometry_HG23.ipynb
+      - Astrometry with GDR4: tutorials/05_Astrometry_GDR4.ipynb
   - API Reference: reference/api.md
 
 exclude_docs: |

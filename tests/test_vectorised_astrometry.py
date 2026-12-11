@@ -294,7 +294,42 @@ class VectorisedJointAstrometryTests(unittest.TestCase):
                                   for block in model for p in block[block.C_]])
                 with tempfile.TemporaryDirectory() as directory:
                     runtime = generate(sim, directory, priors=True)
+                    self.assertEqual(runtime['orbital_rv'].__code__.co_argcount, 1)
+                    self.assertEqual(runtime['orbital_rv_vectorised'].__code__.co_argcount, 1)
+                    self.assertIs(runtime['my_model_vectorised'].orbital,
+                                  runtime['orbital_rv_vectorised'])
+                    self.assertEqual(runtime['joint_rv_barycentric'].__code__.co_argcount, 1)
+                    self.assertEqual(runtime['joint_rv_barycentric_vectorised'].__code__.co_argcount, 1)
+                    self.assertIs(runtime['my_model_vectorised'].barycentric,
+                                  runtime['joint_rv_barycentric_vectorised'])
+                    self.assertEqual(runtime['space_motion'].__code__.co_argcount, 1)
+                    self.assertEqual(runtime['space_motion_vectorised'].__code__.co_argcount, 1)
                     points = np.array([theta, theta * 1.00001, theta * .99999])
+                    expanded = runtime['_joint_parameter_layout'].expand(points)
+                    from astroemperor.astrometry.joint_astrometry import space_motion
+                    from astroemperor.support.vectorised.joint_astrometry import motion
+                    states = runtime['loglike_AM_vectorised'].states(expanded)
+                    times = runtime['_joint_rv_native_times']
+                    for state in states:
+                        actual = runtime['space_motion'](state)
+                        expected = space_motion(state, times)
+                        for value, reference in zip(actual, expected):
+                            np.testing.assert_allclose(value, reference, rtol=1e-13, atol=1e-15)
+                    for batch in (states, states[:1], states[:0]):
+                        actual = runtime['space_motion_vectorised'](batch)
+                        expected = motion(batch, times)
+                        for value, reference in zip(actual, expected):
+                            np.testing.assert_allclose(value, reference, rtol=1e-13, atol=1e-15)
+                    expected_rv = [runtime['joint_astrometry'].rv_barycentric(
+                        point, runtime['joint_rv_times']) for point in expanded]
+                    np.testing.assert_allclose(runtime['joint_rv_barycentric_vectorised'](expanded),
+                                               expected_rv, rtol=1e-9, atol=1e-7)
+                    for point, expected in zip(expanded, expected_rv):
+                        np.testing.assert_allclose(runtime['joint_rv_barycentric'](point), expected)
+                    # Repeated model calls must not recheck or reconvert the epoch grid.
+                    def unexpected_time_conversion(*args):
+                        raise AssertionError('RV epochs should already be bound in the script')
+                    runtime['joint_astrometry'].rv_native_times = unexpected_time_conversion
                     function = runtime['my_likelihood']
                     np.testing.assert_allclose(function(points), [function(point) for point in points],
                                                rtol=1e-10, atol=1e-6)

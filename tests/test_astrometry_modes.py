@@ -406,6 +406,27 @@ class AstrometryModesTests(unittest.TestCase):
                     self.assertEqual(np.shape(figure.catalogue_data['point']), (2,))
                     self.assertEqual(np.shape(figure.catalogue_data['polygon'])[1], 2)
                     self.assertTrue(np.isfinite(figure.catalogue_data['polygon']).all())
+                self.assertTrue(sim._plot_is_enabled(dict(sim.plot_gdr4, plot=True)))
+                self.assertFalse(sim._plot_is_enabled(dict(sim.plot_gdr4, plot=False)))
+                self.assertFalse(sim._plot_is_enabled(dict(sim.plot_hipparcos, plot=True)))
+                self.assertEqual(sim._plot_is_enabled(dict(sim.plot_astrometric_model, plot=True)),
+                                 mode != 'GDR4_ONLY')
+                if mode != 'GDR4_ONLY':
+                    gaia = canvas.plot_gdr4(model, theta, {
+                        'saveloc': str(self.root), 'orbit_points': 29,
+                        'binning': 'ccd', 'residual_binning': 'ccd'})
+                    self.assertEqual(len(gaia.axes), 2)
+                    self.assertEqual(set(gaia.astrometry_data), {'Gaia DR4'})
+                    self.assertFalse(hasattr(gaia, 'catalogue_data'))
+                    self.assertEqual(len(gaia.planet_figures), count)
+                    self.assertTrue((self.root / 'plots/models/gdr4_model.png').is_file())
+                    self.assertTrue((self.root / 'plots/models/astrometry_model.png').is_file())
+                    for key in ('residuals', 'sigma', 'observations', 'orbital'):
+                        np.testing.assert_allclose(gaia.astrometry_data['Gaia DR4'][key],
+                                                   figure.astrometry_data['Gaia DR4'][key])
+                    for isolated in gaia.planet_figures:
+                        self.assertEqual(set(isolated.astrometry_data), {'Gaia DR4'})
+                        self.assertEqual(len(isolated.axes), 2)
                 self.assertEqual(sim.joint_astrometry_report(theta)['log_likelihood'], before)
                 self.assertTrue(sim._plot_is_enabled(dict(
                     sim.plot_gdr4 if mode == 'GDR4_ONLY' else sim.plot_astrometric_model, plot=True)))

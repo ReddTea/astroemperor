@@ -15,6 +15,7 @@ MANIFEST
 
 # Ignore Private files
 Private
+/datafiles_redd/
 
 # Keep unpublished paper drafts local
 /manuscript/

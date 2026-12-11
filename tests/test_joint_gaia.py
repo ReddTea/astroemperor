@@ -6,13 +6,17 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from astropy.table import MaskedColumn, Table
 import numpy as np
 import pandas as pd
 
-from astroemperor.astrometry.joint_astrometry import FrameCalibration, predict_al
+from astroemperor.astrometry.joint_astrometry import (
+    EpochAstrometry, FrameCalibration, JointAstrometry, _AstrometricTerm, _gaussian, predict_al,
+)
 from astroemperor.astrometry.joint_gaia import load_gaia_dr4, reproduce_gaia_source
+from astroemperor.support.vectorised.joint_astrometry import JointAstrometryModel
 
 
 SOURCE_ID = 3937211745905473024
@@ -89,6 +93,118 @@ class GaiaJointInputsTests(unittest.TestCase):
         expected += 0.5**2 * np.array([[1, 0, 0], [0, 1, 1], [0, 1, 1]])
         np.testing.assert_allclose(correlated.covariance, expected)
         self.assertEqual(correlated.provenance['agis_excess_noise_policy'], 'baseline')
+        self.assertIsNone(_AstrometricTerm(correlated).transit_covariance)
+
+    def test_transit_whitening_preserves_dense_covariance_and_diagnostics(self):
+        epochs = load_gaia_dr4(self.csv, transit_jitter=.5, colour_model='constrained')
+        term = _AstrometricTerm(epochs)
+        self.assertIsNotNone(term.transit_covariance)
+        np.testing.assert_array_equal(term.transit_covariance.diagonal, np.square([.4, .2, .3]))
+        state = (*epochs.tangent_point, 30., -10., 20., 5., 2457936.875)
+        jitter, scale = .3, 1.7
+        diagnostic = term.evaluate(state, [], 0., jitter, scale, True)
+        covariance = scale**2 * epochs.covariance + jitter**2 * np.eye(3)
+        residual = epochs.observed - predict_al(epochs, state) - term.calibration_mean
+        expected, chi2 = _gaussian(residual, covariance, term.calibration_factor)
+        self.assertAlmostEqual(term.evaluate(state, [], 0., jitter, scale, False), expected, places=10)
+        self.assertAlmostEqual(diagnostic['chi2'], chi2, places=10)
+        np.testing.assert_allclose(diagnostic['covariance'],
+                                   covariance + term.calibration_factor @ term.calibration_factor.T)
+        np.testing.assert_array_equal(epochs.covariance, load_gaia_dr4(self.csv, transit_jitter=.5).covariance)
+        # Portable inputs omit the optional loader metadata, while historical
+        # model pickles may lack the prepared helper entirely.
+        restored = _AstrometricTerm(replace(epochs, metadata={}))
+        self.assertIsNotNone(restored.transit_covariance)
+        del term.transit_covariance
+        self.assertAlmostEqual(term.evaluate(state, [], 0., jitter, scale, False), expected, places=10)
+
+    def test_changed_transit_covariance_hints_use_dense_fallback(self):
+        epochs = load_gaia_dr4(self.csv, transit_jitter=.5)
+        covariance = epochs.covariance.copy()
+        covariance[0, 1] = covariance[1, 0] = .01
+        self.assertIsNone(_AstrometricTerm(replace(epochs, covariance=covariance)).transit_covariance)
+        self.assertIsNone(_AstrometricTerm(replace(epochs, transit_id=np.arange(3))).transit_covariance)
+        metadata = dict(epochs.metadata, transit_covariance_diagonal=np.ones(3))
+        self.assertIsNone(_AstrometricTerm(replace(epochs, metadata=metadata)).transit_covariance)
+        transit_id = epochs.transit_id.astype(float)
+        transit_id[0] = np.nan
+        covariance = epochs.covariance.copy()
+        covariance[0, 0] = epochs.metadata['transit_covariance_diagonal'][0]
+        self.assertIsNone(_AstrometricTerm(replace(epochs, covariance=covariance,
+                                                   transit_id=transit_id)).transit_covariance)
+
+    def test_uneven_unsorted_transits_match_dense_gaussian_with_calibration(self):
+        rng = np.random.default_rng(2017)
+        transit_id = np.array([9, 2, 9, 5, 2, 5, 9])
+        diagonal = rng.uniform(.1, 2., len(transit_id))
+        residual = rng.normal(size=(4, len(transit_id)))
+        jitters, scales = np.array([0., .2, 2., .01]), np.array([.2, .7, 2., 10.])
+        for scatter in (.5, 1e-10):
+            covariance = np.diag(diagonal) + scatter**2 * (transit_id[:, None] == transit_id[None, :])
+            epochs = EpochAstrometry(
+                times=np.arange(len(transit_id)), scan_ra=np.ones(len(transit_id)),
+                scan_dec=np.zeros(len(transit_id)), parallax_factor=np.zeros(len(transit_id)),
+                tangent_point=(198., 17.5), observed=residual[0], covariance=covariance,
+                provenance={'fixed_transit_jitter_mas': scatter}, transit_id=transit_id,
+                metadata={'transit_covariance_diagonal': diagonal})
+            helper = _AstrometricTerm(epochs).transit_covariance
+            self.assertIsNotNone(helper)
+            effective = scales[:, None]**2 * diagonal + jitters[:, None]**2
+            for rank, width in ((0, 1.), (1, .2), (3, 1e3)):
+                calibration = width * rng.normal(size=(len(transit_id), rank))
+                whitened, factor, logdet = helper.whiten(residual, effective, calibration, scales)
+                for index, (jitter, scale) in enumerate(zip(jitters, scales)):
+                    dense = scale**2 * covariance + jitter**2 * np.eye(len(transit_id))
+                    expected = _gaussian(residual[index], dense, calibration)
+                    actual = _gaussian(residual[index], effective[index], calibration, helper, scale)
+                    np.testing.assert_allclose(actual, expected, rtol=1e-10, atol=1e-9)
+                    # Batched and scalar whitening use the same ordering and
+                    # leave the independent calibration factor unscaled.
+                    single = helper.whiten(residual[index], effective[index], calibration, scale)
+                    for batch_value, single_value in zip((whitened, factor, logdet), single):
+                        np.testing.assert_allclose(batch_value[index], single_value, rtol=1e-14, atol=1e-14)
+
+    def test_loaded_transit_likelihood_matches_dense_pipeline_across_chunks(self):
+        calibration = FrameCalibration(np.ones((3, 1)), [.1], [[.3**2]],
+                                        {'source': 'external', 'release': 'example', 'frame': 'ICRS'})
+        epochs = load_gaia_dr4(self.csv, transit_jitter=.5, colour_model='constrained',
+                               colour_offset=.2, colour_sigma=.05, calibration=calibration)
+        reference = np.array([*epochs.tangent_point, 30., -10., 20., 5., 2457936.875])
+        def make_model(dense=False):
+            joint = JointAstrometry({'Gaia DR4': epochs}, reference, reference[-1],
+                                     slice(7, 12), 12, {'Gaia DR4': (13, 14)}, [slice(0, 7)])
+            if dense:
+                joint.terms['Gaia DR4'].transit_covariance = None
+            runtime = dict(loglike_AM=lambda theta: sum(joint.components(theta).values()),
+                           joint_astrometry=joint, mod_fixed_=np.full(15, None, dtype=object))
+            return JointAstrometryModel(runtime), joint
+        model, joint = make_model()
+        dense_model, _ = make_model(dense=True)
+        theta = np.array([470., 5., .9, .3, .7, .8, 1.2, .2, -.1, .03, .1, -.1, 5., .2, 1.3])
+        points = np.tile(theta, (9, 1))
+        points[:4, 13:] = [[0., .2], [.2, .7], [1., 2.], [0., 10.]]
+        points[4, 13] = -.1
+        points[5, 14] = 0.
+        points[6, 14] = np.nan
+        points[7, 9] = reference[2] + 1.
+        expected = np.array([dense_model(point) for point in points])
+        self.assertTrue(np.isfinite(expected[[0, 1, 2, 3, 8]]).all())
+        np.testing.assert_array_equal(expected[4:8], -np.inf)
+        np.testing.assert_allclose([model(point) for point in points], expected, rtol=1e-11, atol=1e-8)
+        helper = joint.terms['Gaia DR4'].transit_covariance
+        for chunk_size in (1, 2, 4, 100):
+            with self.subTest(chunk_size=chunk_size):
+                model.chunk_size = dense_model.chunk_size = chunk_size
+                with patch.object(helper, 'whiten', wraps=helper.whiten) as whitening:
+                    actual = model(points)
+                    self.assertTrue(whitening.called)
+                    self.assertTrue(all(call.args[1].ndim == 2 for call in whitening.call_args_list))
+                np.testing.assert_allclose(actual, expected, rtol=1e-11, atol=1e-8)
+                np.testing.assert_allclose(actual, dense_model(points), rtol=1e-11, atol=1e-8)
+                np.testing.assert_allclose(model.components(points)['Gaia DR4'], expected,
+                                           rtol=1e-11, atol=1e-8)
+                self.assertEqual(model(points[:0]).shape, (0,))
+                self.assertEqual(model.components(points[:0])['Gaia DR4'].shape, (0,))
 
     def test_multiple_processing_solutions_and_duplicate_ccds_are_rejected(self):
         raw = pd.read_csv(self.csv, dtype=str)

@@ -42,6 +42,24 @@ def scans(epoch, release, residual=False, correlated=False):
 
 
 class JointLikelihoodTests(unittest.TestCase):
+    def test_generated_orbital_rv_binds_epochs_and_matches_shared_functions(self):
+        import kepler
+        from astroemperor.qol_utils import get_support
+        from astroemperor.support.vectorised.joint_astrometry import orbital_rv as batch_rv
+
+        orbits = np.array([PLANET, PLANET, PLANET])
+        orbits[:, 3] = [0., .28, .95]
+        for times in (np.array([]), np.array([201.]), np.linspace(-900., 1200., 31)):
+            runtime = {'np': np, 'kepler': kepler, 'joint_rv_times': times}
+            source = Path(get_support('astrometry/orbital_rv.scr')).read_text()
+            exec(compile(source, '<generated orbital RV>', 'exec'), runtime)
+            for orbit in orbits:
+                np.testing.assert_allclose(runtime['orbital_rv'](orbit), orbital_rv(orbit, times),
+                                           rtol=1e-11, atol=1e-9)
+            for batch in (orbits, orbits[:1], orbits[:0]):
+                np.testing.assert_allclose(runtime['orbital_rv_vectorised'](batch),
+                                           batch_rv(batch, times), rtol=1e-11, atol=1e-9)
+
     def test_independent_jitter_scale_degeneracy_including_normalization(self):
         sample, _, _ = scans(ANCHOR['ref_epoch'], 'DR4')
         sample.covariance = np.full(sample.times.size, 0.25)
