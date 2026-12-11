@@ -1,0 +1,28 @@
+
+import kepler
+
+_orbital_rv_times = 2.0 * np.pi * joint_rv_times
+
+
+def orbital_rv(orbit):
+    """Receding-positive reflex RV on this run's fixed physical epoch grid."""
+    period, amplitude, phase, ecc, omega, _, _ = orbit
+    mean_anomaly = _orbital_rv_times / period + phase
+    anomaly = kepler.solve(mean_anomaly, np.full(mean_anomaly.shape, ecc))
+    cos_e, sin_e = np.cos(anomaly), np.sin(anomaly)
+    denominator = 1 - ecc * cos_e
+    return amplitude * ((cos_e - ecc) / denominator * np.cos(omega)
+                        - np.sqrt(1 - ecc**2) * sin_e / denominator * np.sin(omega)
+                        + ecc * np.cos(omega))
+
+
+def orbital_rv_vectorised(orbits):
+    """Batch counterpart with leading walker and trailing observation axes."""
+    period, amplitude, phase, ecc, omega = orbits[:, :5].T[:, :, None]
+    mean_anomaly = _orbital_rv_times / period + phase
+    anomaly = kepler.solve(mean_anomaly, np.broadcast_to(ecc, mean_anomaly.shape))
+    cos_e, sin_e = np.cos(anomaly), np.sin(anomaly)
+    denominator = 1 - ecc * cos_e
+    return amplitude * ((cos_e - ecc) / denominator * np.cos(omega)
+                        - np.sqrt(1 - ecc**2) * sin_e / denominator * np.sin(omega)
+                        + ecc * np.cos(omega))

@@ -108,8 +108,8 @@ class emp_retainer(object):
 
     def _init_others_config(self):
         self.rounder_display = 3
-        self.rounder_math = 2
-        self.rounder_tables = 2
+        self.rounder_math = 4
+        self.rounder_tables = 4
         self.starmass = 1.
         self.starmass_err = None
         self.multiprocess_method = 1
@@ -141,6 +141,9 @@ class emp_retainer(object):
         self.astrometry_iad_options = {}
         self.astrometry_reference = None  # 'gdr4'
         self.astrometry_orbit_limits = {'period': None, 'amplitude': None}
+        self.astrometry_backend = 'numpy'  # 'numba' opts into the compiled vectorised GDR4 path
+        self.gdr4_transit_binning = False  # set before load_data(); weighted transit means
+        self.gdr4_transit_acceleration = False  # set before load_data(); retains every CCD
         self.astrometry_mode = None  # automatic selection; GDR4_ONLY explicitly omits Hipparcos
         self._hipparcos_compat = None
         self.joint_astrometry_inputs = {}
@@ -940,6 +943,7 @@ adaptation_nsweeps = {self.reddemcee_discard}
         self.temp_prior_func = module.my_prior
         self.temp_am_components_func = getattr(module, 'loglike_AM_components', None)
 
+
 class emp_painter(object):
     def _init_plot_config(self):
         axhline_kwargs = {'color':'gray', 'linewidth':2}
@@ -1093,6 +1097,16 @@ class emp_painter(object):
 
 
     def run_plot_routines(self):
+        try:
+            return self._run_plot_routines_impl()
+        finally:
+            # Posterior pools are joined by canvas; release remaining figures
+            # and temporary plotting references before another model starts.
+            from matplotlib import pyplot
+            pyplot.close('all')
+            gc.collect()
+
+    def _run_plot_routines_impl(self):
         self._plot_routines_check()
 
         res_max = self.model.get_attr_param('value_max', flat=True)
@@ -1205,7 +1219,8 @@ class emp_painter(object):
         am = getattr(self.model, 'data_AM', None) or getattr(self, 'data_AM', None) or {}
         joint = am.get('joint_astrometry')
         if joint and name in ('plot_hipparcos', 'plot_gdr4', 'plot_astrometric_model'):
-            return name == ('plot_gdr4' if joint['mode'] == 'GDR4_ONLY' else 'plot_astrometric_model')
+            return (name == 'plot_gdr4'
+                    or (name == 'plot_astrometric_model' and joint['mode'] != 'GDR4_ONLY'))
         iad = am.get('iad_sources', {})
         catalogues = am.get('catalog_sources', {})
         if name in ('plot_hipparcos', 'plot_gdr4'):
@@ -2359,6 +2374,19 @@ class Simulation(emp_retainer, model_manager,
         input, with explicit options in ``astrometry_iad_options['HIPP2']``
         or ``AM/astrometry.json`` and prepared-object overrides in
         ``joint_astrometry_inputs``. Missing files identify the selected mode.
+        With vectorised reddemcee, ``astrometry_backend='numba'`` enables the
+        optional compiled GDR4_ONLY likelihood for diagonal measurement noise
+        without calibration terms. Other cases retain NumPy. Install the
+        ``numba`` extra to enable it; NumPy remains the default backend.
+        Set ``gdr4_transit_binning=True`` before loading for approximate,
+        baseline-covariance-weighted transit means on a derived epoch object.
+        The original GDR4 input is unchanged. CCD jitter and calibration are
+        propagated through the binning transform; within-transit scatter is
+        discarded. This takes precedence over transit orbital acceleration.
+        Set ``gdr4_transit_acceleration=True`` before loading to prepare a
+        reusable transit-centred orbital grid. This retains all CCD epochs,
+        scan geometry and noise terms; it does not bin likelihood observations.
+        Local reconstruction falls back to full Kepler solves when necessary.
         ``rv_time_scale`` determines the orbital clock; native catalogue and
         reference/space-motion epochs retain their own timing conventions.
 
@@ -2401,10 +2429,24 @@ class Simulation(emp_retainer, model_manager,
                 raise ValueError('Joint Gaia DR4 modelling requires RV measurements')
             rv_times = self.my_data['BJD'].to_numpy(dtype=float)
             phase_epoch = float(self.my_data_common_t)
-            self._joint_settings = dict(mode=plan.mode, datasets=plan.datasets, reference=plan.anchor,
+            if not isinstance(self.gdr4_transit_binning, (bool, np.bool_)):
+                raise ValueError('gdr4_transit_binning must be a boolean')
+            datasets = dict(plan.datasets)
+            if self.gdr4_transit_binning:
+                from .astrometry.transit_binning import bin_gdr4_transits
+                datasets['Gaia DR4'] = bin_gdr4_transits(datasets['Gaia DR4'])
+            self._joint_settings = dict(mode=plan.mode, datasets=datasets, reference=plan.anchor,
                                         reference_metadata=dict(self.astrometry_reference),
                                         rv_time_scale=self.rv_time_scale,
                                         phase_epoch=phase_epoch, rv_times=rv_times)
+            if not isinstance(self.gdr4_transit_acceleration, (bool, np.bool_)):
+                raise ValueError('gdr4_transit_acceleration must be a boolean')
+            if self.gdr4_transit_acceleration and not self.gdr4_transit_binning:
+                from .astrometry.transit_orbits import TransitOrbitGrid
+                from .astrometry.joint_astrometry import elapsed_in_scale
+                epochs = plan.datasets['Gaia DR4']
+                self._joint_settings['gdr4_transit_grid'] = TransitOrbitGrid(
+                    elapsed_in_scale(epochs.times, phase_epoch, self.rv_time_scale), epochs.transit_id)
             self.data_wrapper['AM'].update(use=True, joint_astrometry=self._joint_settings)
             self.switch_AM = True
             self.logger(f'Astrometry mode = {plan.mode}. Measurements = RV, ' + ', '.join(plan.datasets))
@@ -2741,16 +2783,13 @@ class Simulation(emp_retainer, model_manager,
 
             self.k_start += 1
 
-
-
-            if self._check_continue_run():
-                self.logger.end_run_message()
-                break
-
             # free some memory
             self._delete_backends()
             self._clear_samples()
 
+            if self._check_continue_run():
+                self.logger.end_run_message()
+                break
 
             self.logger.next_run_message()
             #self.logger._add_subtitle('~~~~~~~~~~~~~~~')

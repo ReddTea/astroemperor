@@ -626,12 +626,12 @@ def {model_func_name}(theta):
 ''')
 
         if self.joint_astrometry:
-            f.write('    model0 += joint_astrometry.rv_barycentric(theta, joint_rv_times)\n')
+            f.write('    model0 += joint_rv_barycentric(theta)\n')
 
         for b in self:
             if b.type_ == 'Keplerian':
                 if self.joint_astrometry:
-                    f.write(f'    model0 += orbital_rv(theta[{b.slice!r}], joint_rv_times)\n')
+                    f.write(f'    model0 += orbital_rv(theta[{b.slice!r}])\n')
                     continue
                 b.write_model(f)
 
@@ -714,17 +714,21 @@ def {model_func_name}(theta):
             settings['datasets'], settings['reference'], settings['phase_epoch'], offset.slice,
             block.slice.start, indices, [b.slice for b in self if b.type_ == 'Keplerian'],
             orbit_time_scale=settings['rv_time_scale'])
+        grid = settings.get('gdr4_transit_grid')
+        if grid is not None:
+            runtime.terms['Gaia DR4'].transit_orbit_grid = grid
         filename = f'{saveloc}joint_astrometry{tail}.pkl'
         with open(filename, 'wb') as stream:
-            pickle.dump((runtime, settings['rv_times']), stream)
+            pickle.dump(runtime, stream)
         f.write(f'''
 import pickle
-from astroemperor.astrometry.joint_astrometry import orbital_rv
 from astroemperor.param_repo import ParameterLayout
 _joint_parameter_layout = ParameterLayout(mod_fixed_)
 
 with open({filename!r}, 'rb') as stream:
-    joint_astrometry, joint_rv_times = pickle.load(stream)
+    joint_astrometry = pickle.load(stream)
+
+joint_rv_times = np.array({np.asarray(settings['rv_times'], dtype=float).tolist()!r}, dtype=float)
 
 
 def loglike_AM_components(theta, return_diagnostics=False):
@@ -735,6 +739,11 @@ def loglike_AM_components(theta, return_diagnostics=False):
 def loglike_AM(theta):
     return sum(loglike_AM_components(theta).values())
 ''')
+        # Bind this run's physical RV epochs once, outside the likelihood loop.
+        with open(get_support('astrometry/orbital_rv.scr')) as stream:
+            f.write(stream.read())
+        with open(get_support('astrometry/joint_rv.scr')) as stream:
+            f.write(stream.read())
 
     def _write_model_AM(self, f):
         offset = next((block for block in self if block.type_ == 'AstrometryOffset'), None)

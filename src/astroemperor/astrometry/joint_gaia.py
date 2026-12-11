@@ -107,7 +107,7 @@ def _prepare_dr4_observations(path, settings):
     return prepared, ccd, solution_ids
 
 
-def _dr4_covariance(data, transit_id, covariance, transit_jitter):
+def _dr4_covariance(data, transit_id, covariance, transit_jitter, metadata=None):
     """Build the fixed measurement baseline in selected CCD order."""
     baseline = data['SRES'].to_numpy()**2
     if covariance is not None:
@@ -119,6 +119,8 @@ def _dr4_covariance(data, transit_id, covariance, transit_jitter):
         baseline[np.diag_indices_from(baseline)] += extra_variance
     if transit_jitter:
         if baseline.ndim == 1:
+            if metadata is not None:
+                metadata['transit_covariance_diagonal'] = baseline.copy()
             baseline = np.diag(baseline)
         baseline += float(transit_jitter)**2 * (transit_id[:, None] == transit_id[None, :])
     return baseline
@@ -235,7 +237,8 @@ def load_gaia_dr4(path, *, expected_source_id=None, data_release='Gaia DR4',
     prepared, ccd, solution_ids = _prepare_dr4_observations(path, settings)
     data = prepared['data']
     transit_id = data['transit_id'].to_numpy(dtype=np.int64)
-    baseline = _dr4_covariance(data, transit_id, covariance, transit_jitter)
+    metadata = dict(prepared, accepted_ccds=ccd)
+    baseline = _dr4_covariance(data, transit_id, covariance, transit_jitter, metadata)
     colour, fixed_signal, calibration = _dr4_colour_calibration(
         ccd, colour_model, colour_offset, colour_sigma, calibration, data_release, frame)
     provenance = _dr4_provenance(
@@ -247,7 +250,7 @@ def load_gaia_dr4(path, *, expected_source_id=None, data_release='Gaia DR4',
         observed=data['RES'].to_numpy(), covariance=baseline, provenance=provenance,
         parallax_factor_radial=-ccd['obs_time_bary_corr'].to_numpy(dtype=float) / (1e9 * AU_LIGHT_TIME_SECONDS),
         fixed_signal=fixed_signal, calibration=calibration, transit_id=transit_id,
-        metadata=dict(prepared, accepted_ccds=ccd),
+        metadata=metadata,
     )
 
 

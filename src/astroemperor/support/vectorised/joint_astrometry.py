@@ -5,7 +5,7 @@ import numpy as np
 
 from ...astrometry.joint_astrometry import (
     AU_M, AUYR_KMS, DAY_S, LOG_2PI, MAS_PER_RAD, YEAR,
-    CatalogueAstrometry, physical_orbit_mask, physical_state_mask, sky_basis,
+    CatalogueAstrometry, perspective_rv, physical_orbit_mask, physical_state_mask, sky_basis,
 )
 from ...param_repo import ParameterLayout
 from ...globals import MAS_PER_DEG
@@ -43,29 +43,40 @@ def orbital_rv(orbits, elapsed):
                         - root * sin_e / denominator * np.sin(omega) + ecc * np.cos(omega))
 
 
-def predict_al(data, states, orbits, phase_epoch, orbit_elapsed=None):
-    position, _ = motion(states, data.times)
+def predict_al(data, states, orbits, phase_epoch, orbit_elapsed=None, tangent_basis=None, orbit_grid=None):
     radial, east, north = basis(states)
+    frame = sky_basis(*data.tangent_point) if tangent_basis is None else tangent_basis
+    radial, east, north = (np.einsum('...i,ji->...j', vector, frame)
+                           for vector in (radial, east, north))
+    velocity = (states[:, 3, None] * east + states[:, 4, None] * north
+                + (states[:, 5] * states[:, 2] / AUYR_KMS)[:, None] * radial) / MAS_PER_RAD
+    years = (data.times - states[:, 6, None]) / YEAR
+    # Project the basis first, avoiding point x epoch x Cartesian temporaries.
+    position = [radial[:, coordinate, None] + years * velocity[:, coordinate, None]
+                for coordinate in range(3)]
     elapsed = data.times - phase_epoch if orbit_elapsed is None else orbit_elapsed
     for orbit in orbits:
         period, amplitude, _, ecc, omega, inc, node = orbit.T[:, :, None]
-        cos_e, sin_e, root = coordinates(orbit, elapsed)
+        cos_e, sin_e, root = (coordinates(orbit, elapsed) if orbit_grid is None
+                             else orbit_grid.coordinates(orbit))
         x, y = cos_e - ecc, root * sin_e
         u, v = np.cos(omega) * x - np.sin(omega) * y, np.sin(omega) * x + np.cos(omega) * y
-        axis = amplitude * period * DAY_S * root / (2 * np.pi * np.sin(inc) * AU_M)
-        reflex = ((u * np.sin(node) + v * np.cos(node) * np.cos(inc))[:, :, None] * east[:, None]
-                  + (u * np.cos(node) - v * np.sin(node) * np.cos(inc))[:, :, None] * north[:, None]
-                  + (v * np.sin(inc))[:, :, None] * radial[:, None])
-        position += (axis * states[:, 2, None] / MAS_PER_RAD)[:, :, None] * reflex
-    radial0, east0, north0 = sky_basis(*data.tangent_point)
-    denominator = position @ radial0
+        sin_inc, cos_inc, sin_node, cos_node = np.sin(inc), np.cos(inc), np.sin(node), np.cos(node)
+        axis = amplitude * period * DAY_S * root / (2 * np.pi * sin_inc * AU_M)
+        axis = axis * states[:, 2, None] / MAS_PER_RAD
+        reflex_east = u * sin_node + v * cos_node * cos_inc
+        reflex_north = u * cos_node - v * sin_node * cos_inc
+        reflex_radial = v * sin_inc
+        for coordinate in range(3):
+            position[coordinate] += axis * (reflex_east * east[:, coordinate, None]
+                                            + reflex_north * north[:, coordinate, None]
+                                            + reflex_radial * radial[:, coordinate, None])
+    denominator = position[0]
     if data.parallax_factor_radial is not None:
         denominator += data.parallax_factor_radial * states[:, 2, None] / MAS_PER_RAD
     denominator = np.where(denominator > 0, denominator, np.nan)
-    east = (position @ east0) * MAS_PER_RAD / denominator
-    north = (position @ north0) * MAS_PER_RAD / denominator
-    parallax = states[:, 2, None] / denominator
-    prediction = data.scan_ra * east + data.scan_dec * north + data.parallax_factor * parallax
+    prediction = (MAS_PER_RAD * (data.scan_ra * position[1] + data.scan_dec * position[2])
+                  + data.parallax_factor * states[:, 2, None]) / denominator
     if data.reference_al is not None:
         prediction -= data.reference_al
     if data.fixed_signal is not None:
@@ -73,7 +84,7 @@ def predict_al(data, states, orbits, phase_epoch, orbit_elapsed=None):
     return prediction
 
 
-def gaussian(residual, covariance, calibration):
+def gaussian(residual, covariance, calibration, transit_covariance=None, scale=None):
     """Batched normalized Gaussian with exact low-rank calibration integration.
 
     Split only on a failed factorisation, so one pathological covariance cannot
@@ -82,8 +93,13 @@ def gaussian(residual, covariance, calibration):
     result = np.full(len(residual), -np.inf)
     if not len(residual):
         return result
+    if transit_covariance is not None:
+        scale = np.broadcast_to(scale, (len(residual),))
     diagonal = covariance.ndim == 2
     valid = np.isfinite(residual).all(axis=1)
+    if transit_covariance is not None:
+        with np.errstate(over='ignore', invalid='ignore'):
+            valid &= np.isfinite(scale**2 * transit_covariance.variance)
     if diagonal:
         valid &= np.isfinite(covariance).all(axis=1) & (covariance > 0).all(axis=1)
     else:
@@ -93,7 +109,9 @@ def gaussian(residual, covariance, calibration):
         return result
     selected, cov = residual[valid], covariance[valid]
     try:
-        if diagonal:
+        if transit_covariance is not None:
+            whitened, factor, logdet = transit_covariance.whiten(selected, cov, calibration, scale[valid])
+        elif diagonal:
             sigma = np.sqrt(cov)
             whitened = selected / sigma
             factor = calibration / sigma[:, :, None]
@@ -121,7 +139,8 @@ def gaussian(residual, covariance, calibration):
         if len(indices) > 1:
             middle = len(indices) // 2
             for part in (indices[:middle], indices[middle:]):
-                result[part] = gaussian(residual[part], covariance[part], calibration)
+                result[part] = gaussian(residual[part], covariance[part], calibration,
+                                         transit_covariance, None if scale is None else scale[part])
     return result
 
 
@@ -131,11 +150,16 @@ class JointAstrometryModel:
         self.joint = runtime['joint_astrometry']
         self.fixed = np.asarray(runtime['mod_fixed_'], dtype=object)
         self.parameter_layout = ParameterLayout(self.fixed)
-        dense_size = max((max(term.data.observed.size if term.data.covariance.ndim == 2 else 1,
+        self.tangent_bases = {name: sky_basis(*term.geometry.tangent_point)
+                              for name, term in self.joint.terms.items()}
+        dense_size = max((max(term.data.observed.size if term.data.covariance.ndim == 2
+                              and getattr(term, 'transit_covariance', None) is None else 1,
                               term.calibration_factor.shape[1])
                           for term in self.joint.terms.values()), default=1)
-        # Bound temporary dense covariance stacks to roughly tens of MB.
-        self.chunk_size = max(1, 2_000_000 // dense_size**2)
+        linear_size = max((term.geometry.times.size * (8 + 2 * term.calibration_factor.shape[1])
+                           for term in self.joint.terms.values()), default=1)
+        # Bound trajectory, calibration and dense covariance temporaries.
+        self.chunk_size = max(1, 2_000_000 // max(dense_size**2, linear_size))
 
     def states(self, theta):
         states = np.broadcast_to(self.joint.reference, (len(theta), 7)).copy()
@@ -160,15 +184,20 @@ class JointAstrometryModel:
             if not valid.any():
                 continue
             prediction = predict_al(term.geometry, states[valid], [orbit[valid] for orbit in orbits],
-                                    self.joint.phase_epoch, term.orbit_elapsed)
+                                    self.joint.phase_epoch, term.orbit_elapsed, self.tangent_bases[name],
+                                    orbit_grid=getattr(term, 'transit_orbit_grid', None))
             if isinstance(term.data, CatalogueAstrometry):
                 prediction = term.data.reference + prediction @ term.data.operator.T
             prediction += term.calibration_mean
-            axes = (None,) * term.data.covariance.ndim
+            transit_covariance = getattr(term, 'transit_covariance', None)
+            baseline = term.data.covariance if transit_covariance is None else transit_covariance.diagonal
+            jitter_kernel = term.jitter_kernel if transit_covariance is None else 1.
+            axes = (None,) * baseline.ndim
             with np.errstate(divide='ignore', over='ignore', invalid='ignore'):
-                covariance = (scale[valid][(slice(None),) + axes]**2 * term.data.covariance
-                              + jitter[valid][(slice(None),) + axes]**2 * term.jitter_kernel)
-            result[name][valid] = gaussian(term.data.observed - prediction, covariance, term.calibration_factor)
+                covariance = (scale[valid][(slice(None),) + axes]**2 * baseline
+                              + jitter[valid][(slice(None),) + axes]**2 * jitter_kernel)
+            result[name][valid] = gaussian(term.data.observed - prediction, covariance,
+                                           term.calibration_factor, transit_covariance, scale[valid])
         return result
 
     def components(self, theta):
@@ -183,9 +212,7 @@ class JointAstrometryModel:
     def rv_barycentric(self, theta, elapsed):
         """Batched RV barycentric term; RVModel supplies expanded parameters."""
         states = self.states(theta)
-        position, velocity = motion(states, self.joint.rv_native_times(elapsed))
-        radial_velocity = np.sum(position * velocity[:, None], axis=2) / np.linalg.norm(position, axis=2)
-        return 1000 * (radial_velocity * MAS_PER_RAD / states[:, 2, None] * AUYR_KMS - states[:, 5, None])
+        return perspective_rv(states, self.joint.rv_native_times(elapsed))
 
     def __call__(self, theta):
         theta = np.asarray(theta, dtype=float)

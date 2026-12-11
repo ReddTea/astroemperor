@@ -71,10 +71,31 @@ def write_likelihood(simulation, stream):
         stream.write('my_likelihood = batch_function(my_likelihood)\n')
         return
 
+    backend = getattr(simulation, 'astrometry_backend', 'numpy')
+    if backend not in ('numpy', 'numba'):
+        raise ValueError("astrometry_backend must be 'numpy' or 'numba'")
     if simulation.switch_AM:
         if simulation._joint_settings and getattr(simulation.model, 'joint_astrometry', None):
-            stream.write('from astroemperor.support.vectorised.joint_astrometry import JointAstrometryModel, orbital_rv as orbital_rv_vectorised\n'
-                         'loglike_AM_vectorised = JointAstrometryModel(globals())\n')
+            model_module = 'numba_astrometry' if backend == 'numba' else 'joint_astrometry'
+            model_class = 'NumbaJointAstrometryModel' if backend == 'numba' else 'JointAstrometryModel'
+            stream.write(f'from astroemperor.support.vectorised.{model_module} import {model_class}\n'
+                         f'loglike_AM_vectorised = {model_class}(globals())\n')
+            stream.write('''
+from astroemperor.support.vectorised.joint_astrometry import basis as _joint_rv_basis
+
+def space_motion_vectorised(states):
+    radial, east, north = _joint_rv_basis(states)
+    velocity = (states[:, 3, None] * east + states[:, 4, None] * north
+                + (states[:, 5] * states[:, 2] / AUYR_KMS)[:, None] * radial) / MAS_PER_RAD
+    elapsed = (_joint_rv_native_times - states[:, 6, None]) / YEAR
+    return radial[:, None] + elapsed[:, :, None] * velocity[:, None], velocity
+
+def joint_rv_barycentric_vectorised(theta):
+    states = loglike_AM_vectorised.states(theta)
+    position, velocity = space_motion_vectorised(states)
+    radial_velocity = np.sum(position * velocity[:, None], axis=2) / np.linalg.norm(position, axis=2)
+    return 1000 * (radial_velocity * MAS_PER_RAD / states[:, 2, None] * AUYR_KMS - states[:, 5, None])
+''')
         elif getattr(simulation.model, 'switch_AM', False) and not simulation._joint_settings:
             stream.write('from astroemperor.support.vectorised.astrometry import AstrometryModel\n'
                          'loglike_AM_vectorised = AstrometryModel(globals())\n')
@@ -119,23 +140,13 @@ def write_likelihood(simulation, stream):
             return
         blocks.append((kind, block.slice, option))
 
-    # Observed velocities enter the recursive global moving average model.
-    expression = '[' + ', '.join(
-        f'({kind!r}, {indices!r}, '
-        + (f'({option[0]}, Y_))' if kind == 'MOAV' else f'{option!r})')
-        for kind, indices, option in blocks) + ']'
     cornums = simulation.model.cornums
     nactivity = int(sum(cornums)) if cornums is not None else 0
     activity = '[' + ', '.join(f'SAI{i+1}_' for i in range(nactivity)) + ']'
     astrometry = 'loglike_AM_vectorised' if simulation.switch_AM else 'None'
     joint = bool(simulation._joint_settings and getattr(simulation.model, 'joint_astrometry', None))
-    callbacks = (', orbital=orbital_rv_vectorised, '
-                 'barycentric=loglike_AM_vectorised.rv_barycentric, physical_times=joint_rv_times') if joint else ''
-    stream.write(f'''
-from astroemperor.support.vectorised.models import RVModel
-my_model_vectorised = RVModel(X_, YERR_, my_data['Flag'].values,
-                             {expression}, mod_fixed_, {activity}{callbacks})
-''')
+    from .rv_generation import write_rv_model
+    write_rv_model(stream, blocks, activity, joint=joint)
     if gp_block is not None:
         chunk_size = simulation.engine_config.get('gp_chunk_size', 1024)
         solver = simulation.engine_config.get('gp_solver', 'celerite')

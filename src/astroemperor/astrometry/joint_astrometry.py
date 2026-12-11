@@ -267,6 +267,20 @@ def space_motion(state, times):
     return positions, vector_velocity
 
 
+def perspective_rv(states, times):
+    """Rectilinear RV perspective motion for one state or a batch of states."""
+    states = np.asarray(states)
+    elapsed = (np.asarray(times) - states[..., 6, None]) / YEAR
+    radial = states[..., 5, None] * states[..., 2, None] / (AUYR_KMS * MAS_PER_RAD)
+    transverse = np.hypot(states[..., 3, None], states[..., 4, None]) / MAS_PER_RAD
+    position = 1 + elapsed * radial
+    # This norm remains stable near a passage through the reference origin.
+    distance = np.hypot(position, elapsed * transverse)
+    radial_velocity = (position * radial + elapsed * transverse**2) / distance
+    return 1000 * (radial_velocity * MAS_PER_RAD / states[..., 2, None] * AUYR_KMS
+                   - states[..., 5, None])
+
+
 def kepler_coordinates(orbit, elapsed):
     period, _, phase, ecc, _, _, _ = orbit
     mean_anomaly = 2.0 * np.pi / period * elapsed + phase
@@ -305,42 +319,53 @@ def companion_mass_and_axis(period, amplitude, eccentricity, inclination, stella
 
 
 def local_plane_coordinates(times, tangent_point, state, orbits=(), phase_epoch=0.0,
-                            parallax_factor_radial=None, orbit_elapsed=None):
+                            parallax_factor_radial=None, orbit_elapsed=None, orbit_grid=None):
     """Return east, north and apparent parallax in mas in the mission local plane."""
     times = np.asarray(times)
-    position, _ = space_motion(state, times)
-    radial, east, north = sky_basis(*state[:2])
+    frame = sky_basis(*tangent_point)
+    radial, east, north = (np.einsum('...i,ji->...j', vector, frame)
+                           for vector in sky_basis(*state[:2]))
+    velocity = (state[3] * east + state[4] * north
+                + state[5] * state[2] / AUYR_KMS * radial) / MAS_PER_RAD
+    years = (times - state[6]) / YEAR
+    position = [radial[coordinate] + years * velocity[coordinate] for coordinate in range(3)]
     elapsed = times - phase_epoch if orbit_elapsed is None else np.asarray(orbit_elapsed)
     for orbit in orbits:
         period, amplitude, _, ecc, omega, inc, node = orbit
-        cos_e, sin_e, root = kepler_coordinates(orbit, elapsed)
+        cos_e, sin_e, root = (kepler_coordinates(orbit, elapsed) if orbit_grid is None
+                             else orbit_grid.coordinates(orbit))
         x, y = cos_e - ecc, root * sin_e
         u = np.cos(omega) * x - np.sin(omega) * y
         v = np.sin(omega) * x + np.cos(omega) * y
         # The same K and inclination set the angular displacement and the
         # mass function. The receding direction is positive (primary orbit).
-        axis = (amplitude * period * DAY_S * root / (2.0 * np.pi * np.sin(inc) * AU_M))
-        reflex = ((u * np.sin(node) + v * np.cos(node) * np.cos(inc))[:, None] * east
-                  + (u * np.cos(node) - v * np.sin(node) * np.cos(inc))[:, None] * north
-                  + (v * np.sin(inc))[:, None] * radial)
-        position += axis * state[2] / MAS_PER_RAD * reflex
+        sin_inc, cos_inc, sin_node, cos_node = np.sin(inc), np.cos(inc), np.sin(node), np.cos(node)
+        axis = amplitude * period * DAY_S * root / (2 * np.pi * sin_inc * AU_M)
+        axis = axis * state[2] / MAS_PER_RAD
+        reflex_east = u * sin_node + v * cos_node * cos_inc
+        reflex_north = u * cos_node - v * sin_node * cos_inc
+        reflex_radial = v * sin_inc
+        for coordinate in range(3):
+            position[coordinate] += axis * (reflex_east * east[coordinate]
+                                            + reflex_north * north[coordinate]
+                                            + reflex_radial * radial[coordinate])
 
-    radial0, east0, north0 = sky_basis(*tangent_point)
-    denominator = position @ radial0
+    denominator = position[0]
     if parallax_factor_radial is not None:
         denominator += parallax_factor_radial * state[2] / MAS_PER_RAD
     denominator = np.where(denominator > 0, denominator, np.nan)
-    ra = (position @ east0) * MAS_PER_RAD / denominator
-    dec = (position @ north0) * MAS_PER_RAD / denominator
+    ra = position[1] * MAS_PER_RAD / denominator
+    dec = position[2] * MAS_PER_RAD / denominator
     parallax = state[2] / denominator
     return ra, dec, parallax
 
 
-def predict_al(epochs, state, orbits=(), phase_epoch=0.0, orbit_elapsed=None):
+def predict_al(epochs, state, orbits=(), phase_epoch=0.0, orbit_elapsed=None, orbit_grid=None):
     """Project the propagated barycentre and primary's reflex displacement."""
     east, north, parallax = local_plane_coordinates(
         epochs.times, epochs.tangent_point, state, orbits, phase_epoch,
-        parallax_factor_radial=epochs.parallax_factor_radial, orbit_elapsed=orbit_elapsed)
+        parallax_factor_radial=epochs.parallax_factor_radial, orbit_elapsed=orbit_elapsed,
+        orbit_grid=orbit_grid)
     along_scan = epochs.scan_ra * east + epochs.scan_dec * north + epochs.parallax_factor * parallax
     if epochs.reference_al is not None:
         along_scan -= epochs.reference_al
@@ -349,9 +374,90 @@ def predict_al(epochs, state, orbits=(), phase_epoch=0.0, orbit_elapsed=None):
     return along_scan
 
 
-def _gaussian(residual, covariance, calibration):
+class _TransitCovariance:
+    """Exact grouped whitening for a diagonal baseline plus transit scatter."""
+
+    def __init__(self, diagonal, transit_id, variance):
+        self.diagonal = _array(diagonal, (len(transit_id),), 'Transit baseline variances')
+        _, groups = np.unique(transit_id, return_inverse=True)
+        self.order = np.argsort(groups, kind='stable')
+        self.groups = groups[self.order]
+        self.starts = np.r_[0, np.flatnonzero(np.diff(self.groups)) + 1]
+        self.variance = variance
+
+    @classmethod
+    def from_epochs(cls, data):
+        if data.covariance.ndim != 2 or data.transit_id is None:
+            return None
+        if not np.all(data.transit_id == data.transit_id):
+            return None
+        scatter = data.provenance.get('fixed_transit_jitter_mas', 0.)
+        if not np.isscalar(scatter):
+            return None
+        try:
+            variance = float(scatter)**2
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not np.isfinite(variance) or float(scatter) <= 0:
+            return None
+        diagonal = (data.metadata.get('transit_covariance_diagonal')
+                    if isinstance(data.metadata, Mapping) else None)
+        if diagonal is None:
+            # Portable inputs need not retain the loader's optional metadata.
+            diagonal = data.covariance.diagonal() - variance
+        try:
+            diagonal = np.asarray(diagonal, dtype=float)
+        except (TypeError, ValueError):
+            return None
+        if (diagonal.shape != data.observed.shape or not np.isfinite(diagonal).all()
+                or (diagonal <= 0).any()):
+            return None
+        expected = variance * (data.transit_id[:, None] == data.transit_id[None, :])
+        expected[np.diag_indices_from(expected)] += diagonal
+        # Epoch objects can be replaced or edited after loading. A stale hint
+        # must never discard supplied correlations or change the likelihood.
+        if not np.array_equal(expected, data.covariance):
+            return None
+        try:
+            return cls(diagonal, data.transit_id, variance)
+        except (TypeError, ValueError):
+            return None
+
+    def whiten(self, residual, covariance, calibration, scale):
+        """Whiten scalar or batched inputs without forming dense covariance.
+
+        ``covariance`` is the effective diagonal before common-mode scatter.
+        Calibration factors retain their independent, unscaled Gaussian prior.
+        """
+        scalar = residual.ndim == 1
+        residual, covariance = np.atleast_2d(residual), np.atleast_2d(covariance)
+        scale = np.broadcast_to(scale, (len(residual),))
+        diagonal = covariance[:, self.order]
+        inverse_sigma = 1 / np.sqrt(diagonal)
+        rhs = np.concatenate((residual[:, self.order, None],
+                              np.broadcast_to(calibration[self.order],
+                                              (len(residual),) + calibration.shape)), axis=2)
+        whitened = rhs * inverse_sigma[:, :, None]
+        sums = np.add.reduceat(inverse_sigma**2, self.starts, axis=1)
+        variance = scale**2 * self.variance
+        root = np.sqrt(1 + variance[:, None] * sums)
+        # Stable form of (1 / sqrt(1 + variance * sums) - 1) / sums.
+        correction = -variance[:, None] / (root * (1 + root))
+        projection = np.add.reduceat(inverse_sigma[:, :, None] * whitened,
+                                     self.starts, axis=1)
+        whitened += (correction[:, self.groups, None] * inverse_sigma[:, :, None]
+                     * projection[:, self.groups])
+        logdet = (np.log(diagonal).sum(axis=1)
+                  + np.log1p(variance[:, None] * sums).sum(axis=1))
+        result = whitened[:, :, 0], whitened[:, :, 1:], logdet
+        return tuple(value[0] for value in result) if scalar else result
+
+
+def _gaussian(residual, covariance, calibration, transit_covariance=None, scale=None):
     """Integrate a normalized Gaussian calibration prior using its low-rank factor."""
-    if covariance.ndim == 1:
+    if transit_covariance is not None:
+        whitened, factor, logdet = transit_covariance.whiten(residual, covariance, calibration, scale)
+    elif covariance.ndim == 1:
         sigma = np.sqrt(covariance)
         whitened = residual / sigma
         factor = calibration / sigma[:, None]
@@ -381,40 +487,55 @@ class _AstrometricTerm:
         self.orbit_elapsed = elapsed_in_scale(self.geometry.times, phase_epoch,
                                              orbit_time_scale)
         mean, factor = self.geometry.calibration_terms()
+        self.transit_covariance = None
         if isinstance(data, CatalogueAstrometry):
             self.calibration_mean = data.operator @ mean
             self.calibration_factor = data.operator @ factor
             self.jitter_kernel = data.angular_jitter_covariance
         else:
             self.calibration_mean, self.calibration_factor = mean, factor
-            self.jitter_kernel = (np.ones(data.times.size) if data.covariance.ndim == 1
-                                  else np.eye(data.times.size))
+            binning = data.metadata.get('transit_binning', {})
+            factors = binning.get('jitter_variance_factors', np.ones(data.times.size))
+            factors = _array(factors, (data.times.size,), 'CCD jitter variance factors')
+            if (factors <= 0).any():
+                raise ValueError('CCD jitter variance factors must be positive')
+            self.jitter_kernel = factors if data.covariance.ndim == 1 else np.diag(factors)
+            self.transit_covariance = _TransitCovariance.from_epochs(data)
 
     def evaluate(self, state, orbits, phase_epoch, jitter, scale, diagnostics, orbit_elapsed=None):
         failure = None
         predicted = np.full_like(self.data.observed, np.nan)
         chi2, loglike = np.inf, -np.inf
+        transit_covariance = getattr(self, 'transit_covariance', None)
         with np.errstate(over='ignore', invalid='ignore'):
-            covariance = scale**2 * self.data.covariance + jitter**2 * self.jitter_kernel
+            covariance = (scale**2 * transit_covariance.diagonal + jitter**2
+                          if transit_covariance is not None else
+                          scale**2 * self.data.covariance + jitter**2 * self.jitter_kernel)
+            transit_finite = (transit_covariance is None
+                              or np.isfinite(scale**2 * transit_covariance.variance))
         if state is None or not np.isfinite(jitter) or jitter < 0 or not np.isfinite(scale) or scale <= 0:
             failure = 'Invalid physical state or astrometric noise parameters'
         else:
             with np.errstate(over='ignore', invalid='ignore', divide='ignore'):
                 predicted = predict_al(self.geometry, state, orbits, phase_epoch,
-                                       orbit_elapsed=orbit_elapsed)
+                                       orbit_elapsed=orbit_elapsed,
+                                       orbit_grid=getattr(self, 'transit_orbit_grid', None))
                 if isinstance(self.data, CatalogueAstrometry):
                     predicted = self.data.reference + self.data.operator @ predicted
                 predicted += self.calibration_mean
-            if (np.isfinite(predicted).all() and np.isfinite(covariance).all()
+            if (np.isfinite(predicted).all() and np.isfinite(covariance).all() and transit_finite
                     and np.all(covariance.diagonal() > 0 if covariance.ndim == 2 else covariance > 0)):
                 try:
                     loglike, chi2 = _gaussian(self.data.observed - predicted, covariance,
-                                             self.calibration_factor)
+                                             self.calibration_factor, transit_covariance, scale)
                 except (np.linalg.LinAlgError, ValueError):
                     failure = 'Astrometric covariance factorisation failed'
             else:
                 failure = 'Nonfinite prediction or invalid astrometric covariance'
         if diagnostics:
+            if transit_covariance is not None:
+                with np.errstate(over='ignore', invalid='ignore'):
+                    covariance = scale**2 * self.data.covariance + jitter**2 * self.jitter_kernel
             effective = covariance.copy()
             if self.calibration_factor.shape[1]:
                 if effective.ndim == 1:
@@ -474,9 +595,7 @@ class JointAstrometry:
 
     def rv_barycentric(self, theta, elapsed):
         state = self.state(theta)
-        position, velocity = space_motion(state, self.rv_native_times(elapsed))
-        radial_velocity = (position @ velocity) / np.linalg.norm(position, axis=1)
-        return 1000.0 * (radial_velocity * MAS_PER_RAD / state[2] * AUYR_KMS - state[5])
+        return perspective_rv(state, self.rv_native_times(elapsed))
 
     def rv_native_times(self, elapsed):
         """TCB trajectory times; convert once per RV evaluation grid, not per sample."""

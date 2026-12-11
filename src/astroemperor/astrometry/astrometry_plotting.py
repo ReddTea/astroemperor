@@ -417,20 +417,23 @@ def _legacy_hipparcos_catalogue(model, runtime, source, report, orbital, state):
 
 
 @_monospace
-def plot_joint(model, input_theta, options=None, filename='astrometry_model'):
+def plot_joint(model, input_theta, options=None, filename='astrometry_model', gaia_only=False):
     from ..canvas import _iad_plot_parameters, _iad_plot_runtime
     options = {**default_plot_options(), **(options or {})}
     runtime = _iad_plot_runtime(model, options.get('saveloc'))
     _, theta = _iad_plot_parameters(model, input_theta, runtime)
     joint = runtime['joint_astrometry']
     reports = joint.components(theta, diagnostics=True)
+    # Select a display subset, retaining the parameters of the full joint fit.
+    terms = ({'Gaia DR4': joint.terms['Gaia DR4']} if gaia_only else joint.terms)
+    reports = {name: reports[name] for name in terms}
     if any(not np.isfinite(report['loglike']) for report in reports.values()):
         raise ValueError('Cannot plot an invalid joint astrometric prediction')
     state = joint.state(theta)
     orbits = [theta[s] for s in joint.orbit_slices]
     mode = ('GDR4_HIAD' if 'Hipparcos IAD' in reports else
             'GDR4_HCAT' if 'Hipparcos catalogue' in reports else 'GDR4_ONLY')
-    times = np.concatenate([term.geometry.times for term in joint.terms.values()])
+    times = np.concatenate([term.geometry.times for term in terms.values()])
     span = max(np.ptp(times), max((orbit[0] for orbit in orbits), default=1.0))
     grid = np.linspace(times.min(), times.min() + span, max(2, int(options.get('orbit_points', 5000))))
     elapsed = elapsed_in_scale(grid, joint.phase_epoch, joint.orbit_time_scale)
@@ -445,7 +448,7 @@ def plot_joint(model, input_theta, options=None, filename='astrometry_model'):
         curve = full_curve - background
         datasets = {name: _joint_data(term, reports[name], state, orbits, without, joint,
                                       common_point, options, name)
-                    for name, term in joint.terms.items() if not isinstance(term.data, CatalogueAstrometry)}
+                    for name, term in terms.items() if not isinstance(term.data, CatalogueAstrometry)}
         picture = _Figure(options, 3 if mode == 'GDR4_HIAD' else 2, mode)
         fig, axes = picture.fig, picture.axes
         picture.sky(curve, datasets)

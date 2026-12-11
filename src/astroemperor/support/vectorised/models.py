@@ -46,7 +46,7 @@ class RVModel:
     restored on the parameter axis, never on the point axis.
     """
     def __init__(self, times, errors, flags, blocks, fixed, activity=(), orbital=None,
-                 barycentric=None, physical_times=None):
+                 barycentric=None):
         self.times = np.asarray(times)
         self.errors = np.asarray(errors)
         self.flags = np.asarray(flags)
@@ -61,7 +61,6 @@ class RVModel:
         self.activity = np.asarray(activity)
         self.orbital = orbital
         self.barycentric = barycentric
-        self.physical_times = self.times if physical_times is None else np.asarray(physical_times)
 
     def __call__(self, theta):
         theta = np.asarray(theta, dtype=float)
@@ -71,13 +70,13 @@ class RVModel:
         shape = (len(theta), len(self.times))
         prediction = np.zeros(shape)
         if self.barycentric is not None:
-            prediction += self.barycentric(theta, self.physical_times)
+            prediction += self.barycentric(theta)
         variance = np.broadcast_to(self.error_variance, shape).copy()
         for kind, indices, option in self.blocks:
             parameters = theta[:, indices]
             if kind == 'Keplerian':
                 prediction += (keplerian(parameters, self.times, option) if self.orbital is None
-                               else self.orbital(parameters, self.physical_times))
+                               else self.orbital(parameters))
             elif kind in ('Offset', 'Jitter'):
                 for instrument in range(parameters.shape[1]):
                     term = parameters[:, instrument, None]

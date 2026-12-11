@@ -74,13 +74,28 @@ def _histogram_bins(values):
 
 
 def _run_plot_batch(tasks, ncores):
-    """Complete one bounded plotting batch and release its plotting resources."""
+    """Finish a bounded batch, honoring the core cap and joining every worker."""
     if not tasks:
         return
+    if isinstance(ncores, bool) or not isinstance(ncores, (int, np.integer)) or ncores < 1:
+        raise ValueError('ncores must be a positive integer')
     try:
-        with Pool(ncores) as pool:
-            for _ in tqdm(pool.imap_unordered(make_block_plot, tasks), total=len(tasks)):
-                pass
+        if ncores == 1:
+            # Avoid worker startup and copies of posterior arrays on one core.
+            for task in tqdm(tasks, total=len(tasks)):
+                make_block_plot(task)
+        else:
+            pool = Pool(min(int(ncores), len(tasks)))
+            try:
+                for _ in tqdm(pool.imap_unordered(make_block_plot, tasks), total=len(tasks)):
+                    pass
+            except BaseException:
+                pool.terminate()
+                raise
+            else:
+                pool.close()
+            finally:
+                pool.join()
     finally:
         pl.close('all')
         gc.collect()
@@ -848,15 +863,15 @@ def plot_hipparcos(model_=None, input_theta=None, options=None):
     return _plot_iad_model(model_, input_theta, options, 'HIPP2', 'Hipparcos', 'hipparcos_model')
 
 
-def _plot_joint_astrometry(model_, input_theta, options, filename):
+def _plot_joint_astrometry(model_, input_theta, options, filename, gaia_only=False):
     from .astrometry.astrometry_plotting import plot_joint
-    return plot_joint(model_, input_theta, options, filename)
+    return plot_joint(model_, input_theta, options, filename, gaia_only=gaia_only)
 
 
 def plot_gdr4(model_=None, input_theta=None, options=None):
     """Save the selected Gaia astrometry view and optional per-planet figures."""
     if getattr(model_, 'joint_astrometry', None):
-        return _plot_joint_astrometry(model_, input_theta, options, 'gdr4_model')
+        return _plot_joint_astrometry(model_, input_theta, options, 'gdr4_model', gaia_only=True)
     figure = _plot_iad_model(model_, input_theta, options, 'GDR4', 'GDR4', 'gdr4_model')
     options = dict(options or {})
     planets = [block for block in model_ if block.type_ == 'Keplerian']
@@ -1123,6 +1138,9 @@ def super_plots(chains=[], posts=[], options={}, my_model=None, ncores=None):
     options['modes_names'] = modes_names
     if ncores is None:
         ncores = _CORES
+    if isinstance(ncores, bool) or not isinstance(ncores, (int, np.integer)) or ncores < 1:
+        raise ValueError('ncores must be a positive integer')
+    ncores = int(ncores)
 
     # make folders
     for mode in options['modes']:
@@ -1141,8 +1159,6 @@ def super_plots(chains=[], posts=[], options={}, my_model=None, ncores=None):
     num_plots = len(plot_list)
 
 
-    # TODO: enter this value through options
-    ncores = 4
     tasks = []
     for i in range(num_plots):
         tasks.append([plot_pt_list[i],
