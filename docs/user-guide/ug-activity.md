@@ -81,7 +81,7 @@ sim.backend_bool = False
 sim.gaussian_mixtures_fit = False
 sim.engine_config.update({
     "setup": [ntemps, nwalkers, nsweeps, nsteps],
-    "vectorised": True,
+    "vectorise": True,
     "tsw_history": True,
     "smd_history": True,
     "adapt_tau": 100,

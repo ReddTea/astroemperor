@@ -33,7 +33,7 @@ def peg_simulation(vectorised=True, planets=1):
         sim.read_loc = str(DATA.parent) + '/'
         sim.load_data('51PEG')
         sim.set_engine('reddemcee')
-        sim.engine_config['vectorised'] = vectorised
+        sim.engine_config.update(vectorise=vectorised, batch_temperatures=vectorised)
         sim.engine_config['setup'] = [5, 32, 10, 1]
         sim.engine_config['progress'] = False
         sim.engine_config['betas'] = np.linspace(1, 0, 5).tolist()
@@ -95,7 +95,7 @@ class VectorisedModelTests(unittest.TestCase):
         model.cornums = [1, 0]
         sim = Simulation()
         sim.set_engine('reddemcee')
-        sim.engine_config['vectorised'] = True
+        sim.engine_config['vectorise'] = True
         sim.switch_RV = True
         sim.model = model
         model.get_constants = lambda: {
@@ -152,11 +152,13 @@ class VectorisedModelTests(unittest.TestCase):
         self.assert_parity(runtime, points)
 
     def test_c_backed_keplerians(self):
-        for parameterisation in range(5):
+        for parameterisation in range(8):
             with self.subTest(parameterisation=parameterisation):
                 values = [4.23, 55., .7, .08, 1.2]
-                if parameterisation in (1, 2, 4):
+                if parameterisation in (1, 2, 4, 7):
                     values[3:] = [.2, .1]
+                if parameterisation in (6, 7):
+                    values[0] = np.log(4.23)
                 if parameterisation == 2:
                     values[:3] = [np.log(4.23), 5., 4.]
                 runtime, points = self.runtime(
@@ -228,7 +230,7 @@ class VectorisedLikelihoodTests(unittest.TestCase):
                     wrapper, rv, fixed_ra=0., include_orbit=True)
                 sim = Simulation()
                 sim.set_engine('reddemcee')
-                sim.engine_config['vectorised'] = True
+                sim.engine_config['vectorise'] = True
                 sim.switch_AM, sim.switch_RV = True, with_rv
                 sim.model = model
                 stream = io.StringIO()
@@ -254,7 +256,7 @@ class VectorisedLikelihoodTests(unittest.TestCase):
             with self.subTest(am=am, rv=rv, gp=gp, joint=joint):
                 sim = Simulation()
                 sim.set_engine('reddemcee')
-                sim.engine_config['vectorised'] = True
+                sim.engine_config['vectorise'] = True
                 sim.switch_AM, sim.switch_RV, sim.switch_celerite = am, rv, gp
                 sim._joint_settings = {'enabled': True} if joint else None
                 # Force the generic model adapter for synthetic RV components.
@@ -312,7 +314,7 @@ class VectorisedLikelihoodTests(unittest.TestCase):
             positions = points.reshape(5, 32, 7)
             sampler = reddemcee.PTSampler(
                 32, 7, likelihood, runtime['my_prior'], ntemps=5,
-                betas=sim.engine_config['betas'], vectorize=True)
+                betas=sim.engine_config['betas'], vectorise=True)
             sampler.run_mcmc(positions, nsweeps=10, nsteps=1, progress=False)
             self.assertEqual(sampler.get_chain().shape, (5, 10, 32, 7))
             self.assertTrue(np.isfinite(sampler.get_log_like()).all())
@@ -335,7 +337,7 @@ class VectorisedLikelihoodTests(unittest.TestCase):
                 calls.append(points.copy())
                 return runtime['my_likelihood'](points)
             sampler = reddemcee.PTSampler(4, 2, likelihood, runtime['my_prior'],
-                                         ntemps=1, betas=[1.], vectorize=True)
+                                         ntemps=1, betas=[1.], vectorise=True)
             points = np.array([[0., .5], [1000., .5], [-1000., .5]])
             posterior, values, _ = sampler.compute_log_prob(points, 1.)
             self.assertEqual(len(calls), 1)
@@ -352,7 +354,7 @@ class VectorisedLikelihoodTests(unittest.TestCase):
         stream = io.StringIO()
         sim._set_multiprocessing(stream)
         self.assertEqual(stream.getvalue().strip(), 'mypool = None')
-        self.assertFalse(peg_simulation(False).engine_config['vectorised'])
+        self.assertFalse(peg_simulation(False).engine_config['vectorise'])
 
     def test_batch_adapter_rejects_invalid_rank(self):
         function = batch_function(lambda theta: np.sum(theta))

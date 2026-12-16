@@ -88,8 +88,7 @@ class TransitBinningTests(unittest.TestCase):
         original = deepcopy(case.gaia)
         with contextlib.redirect_stdout(io.StringIO()):
             sim = case.simulation('GDR4_ONLY')
-            self.assertFalse(sim.gdr4_transit_binning)
-            sim.gdr4_transit_binning = True
+            self.assertTrue(sim.gdr4_transit_binning)
             sim.gdr4_transit_acceleration = True  # binning takes precedence
             sim.load_data('target')
             binned = sim._joint_settings['datasets']['Gaia DR4']
@@ -97,7 +96,7 @@ class TransitBinningTests(unittest.TestCase):
             self.assertNotIn('gdr4_transit_grid', sim._joint_settings)
             self.assertIs(sim.joint_astrometry_inputs['gaia'], case.gaia)
             sim.set_engine('reddemcee')
-            sim.engine_config['vectorised'] = True
+            sim.engine_config['vectorise'] = True
             sim.prepare_joint_model(0)
             with patch('astroemperor.astrometry.transit_binning.bin_gdr4_transits',
                        side_effect=AssertionError('rebinned')):

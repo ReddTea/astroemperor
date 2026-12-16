@@ -157,7 +157,7 @@ class GJ699ThreeSHOTests(unittest.TestCase):
 
     def test_batch_gp_combines_astrometry_and_custom_model_fallback(self):
         self.sim.switch_AM = True
-        self.sim.engine_config['vectorised'] = True
+        self.sim.engine_config['vectorise'] = True
         self.native.loglike_AM = lambda point: -.5 * np.sum(point**2)
         source = io.StringIO()
         self.sim._write_likelihood(source)

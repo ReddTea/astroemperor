@@ -80,11 +80,12 @@ class TransitOrbitTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             sim = case.simulation('GDR4_ONLY')
             self.assertFalse(sim.gdr4_transit_acceleration)
+            sim.gdr4_transit_binning = False
             sim.gdr4_transit_acceleration = True
             sim.load_data('target')
             grid = sim._joint_settings['gdr4_transit_grid']
             sim.set_engine('reddemcee')
-            sim.engine_config['vectorised'] = True
+            sim.engine_config['vectorise'] = True
             sim.prepare_joint_model(0)
             with patch.object(TransitOrbitGrid, '__init__', side_effect=AssertionError('regrouped')):
                 for nplanets in (0, 1, 2):

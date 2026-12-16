@@ -145,8 +145,9 @@ class RunHelperTests(unittest.TestCase):
 
     def test_generated_sampler_uses_shared_options(self):
         result = emp_scribe()
-        result.engine_config = dict(vectorised=True, tsw_history=False, smd_history=True,
-                                    adapt_tau=100., adapt_nu=1.5, adapt_mode='SAR')
+        result.engine_config = dict(vectorise=True, tsw_history=False, smd_history=True,
+                                    adapt_tau=100., adapt_nu=1.5, adapt_mode='SAR',
+                                    batch_temperatures=True, jit=True, seed=1234)
         result._set_sampler_D_ = lambda stream: None
         stream = io.StringIO()
         result._set_sampler_reddemcee(stream)
@@ -155,6 +156,12 @@ class RunHelperTests(unittest.TestCase):
                        my_prior=None, mypool=None, my_backend=None, betas=[1.])
         exec(stream.getvalue(), runtime)
         expected = result._reddemcee_sampler_options()
+        self.assertTrue(expected['vectorise'])
+        self.assertTrue(expected['batch_temperatures'])
+        self.assertTrue(expected['jit'])
+        self.assertEqual(expected['seed'], 1234)
+        self.assertNotIn('vectorize', expected)
+        self.assertNotIn('vectorised', expected)
         for key, value in expected.items():
             self.assertEqual(runtime['sampler'][key], value)
 

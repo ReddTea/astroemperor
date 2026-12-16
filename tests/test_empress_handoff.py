@@ -460,7 +460,7 @@ class EmpressHandoffTests(unittest.TestCase):
         simulation = result['simulation']
         self.assertEqual(simulation.instrument_names_RV, ['H1', 'COR98'])
         self.assertEqual(simulation.engine_config['setup'], [12, 256, 40000, 1])
-        self.assertTrue(simulation.engine_config['vectorised'])
+        self.assertTrue(simulation.engine_config['vectorise'])
         self.assertEqual(simulation.engine_config['betas'][-1], 0.)
         self.assertEqual(simulation.run_config['burnin'], .5)
         self.assertEqual(simulation.plot_posteriors['temps'], [0])

@@ -66,7 +66,7 @@ def simulation(directory):
 def generated_module(sim, directory, vectorised):
     directory = Path(directory).resolve()
     (directory / 'temp').mkdir(exist_ok=True)
-    sim.engine_config['vectorised'] = vectorised
+    sim.engine_config.update(vectorise=vectorised, batch_temperatures=vectorised)
     code = io.StringIO('import numpy as np\nimport pandas as pd\n')
     code.seek(0, 2)
     with working_directory(directory):

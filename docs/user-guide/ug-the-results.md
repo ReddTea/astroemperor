@@ -133,6 +133,7 @@ Offset Block, Gaussian plot (mode=2):
 ### Histograms
 
 ```python
+sim.plot_histograms['plot'] = True  # Disabled by default
 sim.plot_histograms['temps'] = None  # Plots all temperatures. [0, 8] plots for the cold chain and the 8th temp
 
 sim.plot_histograms['axis_fs'] = 18

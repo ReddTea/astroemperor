@@ -34,9 +34,11 @@ class RunTempFilesTests(unittest.TestCase):
                         sim.run()
                     script = (Path(sim.saveplace).parent / 'temp' / sim.temp_script).resolve()
                     self.assertTrue(script.is_file())
+                    self.assertIn(f"'vectorise': {vectorised}", script.read_text())
+                    self.assertNotIn("'vectorize':", script.read_text())
                     self.assertEqual(Path(sim._temp_model_module.__file__), script.resolve())
                     self.assertFalse((Path(directory) / sim.temp_script).exists())
-                    self.assertEqual(sim.sampler.vectorize, vectorised)
+                    self.assertEqual(sim.sampler.vectorise, vectorised)
                     self.assertTrue(np.isfinite(sim.sampler.get_log_like()).all())
                     self.assertFalse((Path(sim.saveplace) / 'temp').exists())
                     self.assertTrue((script.parent / 'temp_data_k1.csv').is_file())
@@ -51,7 +53,7 @@ class RunTempFilesTests(unittest.TestCase):
             sim.engine_config['setup'] = [2, 64, 1, 2]
             sim.engine_config['betas'] = [1., 0.]
             sim.engine_config['progress'] = False
-            sim.engine_config['vectorised'] = True
+            sim.engine_config['vectorise'] = True
             with working_directory(directory), contextlib.redirect_stdout(io.StringIO()):
                 sim.run()
             directory = (Path(sim.saveplace).parent / 'temp').resolve()

@@ -39,7 +39,7 @@ def sample(sim, module, positions, vectorised, workers):
     config = sim.engine_config
     sampler = reddemcee.PTSampler(
         NWALKERS, sim.model.ndim__, module.my_likelihood, module.my_prior,
-        ntemps=NTEMPS, betas=config['betas'], vectorize=vectorised, pool=pool,
+        ntemps=NTEMPS, betas=config['betas'], vectorise=vectorised, pool=pool,
         tsw_history=config['tsw_history'], smd_history=config['smd_history'],
         adapt_tau=config['adapt_tau'], adapt_nu=config['adapt_nu'], adapt_mode=config['adapt_mode'])
     sampler._random.set_state(np.random.RandomState(SEED).get_state())

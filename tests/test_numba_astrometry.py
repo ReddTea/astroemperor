@@ -10,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 
 from astroemperor import Simulation
-from astroemperor.astrometry.joint_astrometry import FrameCalibration
+from astroemperor.astrometry.joint_astrometry import CatalogueAstrometry, FrameCalibration
 from astroemperor.astrometry.transit_binning import bin_gdr4_transits
 from astroemperor.astrometry.transit_orbits import TransitOrbitGrid
 import test_joint_astrometry as fixture
@@ -68,46 +68,96 @@ class NumbaAstrometryTests(unittest.TestCase):
                                                rtol=2e-10, atol=1e-6)
 
 
-    def test_dense_calibrated_and_hipparcos_models_fall_back(self):
-        for option in ('dense', 'calibrated', 'hipparcos'):
+    def test_hipparcos_terms_preserve_operator_covariance_and_noise_masks(self):
+        for catalogue in (False, True):
+            for planets in (0, 1, 2):
+                with self.subTest(catalogue=catalogue, planets=planets):
+                    gaia, _, _ = fixture.scans(fixture.ANCHOR['ref_epoch'], 'DR4')
+                    hip, design, reference = fixture.scans(2448348.75, 'Hip2', residual=True)
+                    name = 'Hipparcos catalogue' if catalogue else 'Hipparcos IAD'
+                    if catalogue:
+                        hip.calibration = FrameCalibration(
+                            design[:, :2], [.1, -.2], [[.09, .01], [.01, .04]],
+                            {'source': 'fixture', 'release': 'Hip2', 'frame': 'ICRS'})
+                        hip = CatalogueAstrometry(
+                            hip, reference + .1, np.eye(5) + .08, np.linalg.pinv(design),
+                            reference, {'reduction': 'Hip2', 'source': 'fixture'})
+                    numpy_model, theta, _ = model_fixtures.VectorisedJointAstrometryTests().make_model(
+                        {'Gaia DR4': gaia, name: hip}, planets, fixed_indices=(2,) if planets else ())
+                    native = self.native(numpy_model)
+                    self.assertEqual(native.term_backends, {'Gaia DR4': 'numba', name: 'numba'})
+                    native.chunk_size = 2
+                    points = np.tile(theta, (7, 1))
+                    points[:, -2] = np.linspace(0., 2., len(points))
+                    points[:, -1] = np.linspace(.5, 1.5, len(points))
+                    points[1, -2] = -1.   # Invalid Hipparcos jitter only.
+                    points[2, -3] = 0.    # Invalid Gaia scale only.
+                    points[3, -1] = np.nan
+                    if planets:
+                        points[4, 0] = -1.
+                    for batch in (points, points[:1], points[:0]):
+                        expected, actual = numpy_model.components(batch), native.components(batch)
+                        self.assertEqual(set(actual), {'Gaia DR4', name})
+                        for key in actual:
+                            np.testing.assert_array_equal(np.isfinite(actual[key]), np.isfinite(expected[key]))
+                            np.testing.assert_allclose(actual[key], expected[key], rtol=2e-10, atol=1e-6)
+                    parts = native.components(points)
+                    self.assertTrue(np.isfinite(parts['Gaia DR4'][1]))
+                    self.assertTrue(np.isfinite(parts[name][2]))
+                    self.assertEqual(parts[name][1], -np.inf)
+                    self.assertEqual(parts['Gaia DR4'][2], -np.inf)
+                    np.testing.assert_allclose(native(points), [numpy_model(x) for x in points],
+                                               rtol=2e-10, atol=1e-6)
+
+    def test_unsupported_epoch_noise_falls_back_only_for_that_mission(self):
+        for option in ('dense', 'calibrated', 'dense_hip', 'dense_gaia'):
             with self.subTest(option=option):
                 data, _, _ = fixture.scans(fixture.ANCHOR['ref_epoch'], 'DR4',
-                                            correlated=option == 'dense')
+                                            correlated=option in ('dense', 'dense_gaia'))
                 if option == 'calibrated':
                     data.calibration = FrameCalibration(np.ones((len(data.times), 1)),
                         np.zeros(1), np.eye(1), {'source':'test','release':'DR4','frame':'ICRS'})
                 datasets = {'Gaia DR4': data}
-                if option == 'hipparcos':
-                    datasets['Hipparcos IAD'] = fixture.scans(2448348.75, 'Hip2', residual=True)[0]
+                if option in ('dense_hip', 'dense_gaia'):
+                    datasets['Hipparcos IAD'] = fixture.scans(
+                        2448348.75, 'Hip2', residual=True, correlated=option == 'dense_hip')[0]
                 numpy_model, theta, _ = model_fixtures.VectorisedJointAstrometryTests().make_model(datasets)
                 with self.assertWarnsRegex(RuntimeWarning, 'using NumPy'):
                     native = self.native(numpy_model)
-                self.assertEqual(native.effective_backend, 'numpy')
+                self.assertEqual(native.effective_backend, 'mixed' if len(datasets) > 1 else 'numpy')
+                fallback = 'Hipparcos IAD' if option == 'dense_hip' else 'Gaia DR4'
                 points = np.array([theta, theta * 1.00001])
-                np.testing.assert_array_equal(native(points), numpy_model(points))
+                self.assertEqual(native.term_backends[fallback], 'numpy')
+                np.testing.assert_array_equal(native.components(points)[fallback],
+                                              numpy_model.components(points)[fallback])
+                np.testing.assert_allclose(native(points), numpy_model(points), rtol=2e-10, atol=1e-6)
 
     def test_generated_joint_script_selects_backend_and_retains_scalar_diagnostics(self):
         case = fixture.JointSimulationTests()
         case.setUp()
         self.addCleanup(case.doCleanups)
-        with contextlib.redirect_stdout(io.StringIO()):
-            sim = case.simulation('GDR4_ONLY')
-            self.assertEqual(sim.astrometry_backend, 'numpy')
-            sim.astrometry_backend = 'numba'
-            sim.set_engine('reddemcee')
-            sim.engine_config['vectorised'] = True
-            sim.load_data('target')
-            model = sim.prepare_joint_model(1)
-            theta = np.array([np.mean(p.limits) if p.name != 'Offset PLX' else 0.
-                              for block in model for p in block[block.C_]])
-            with tempfile.TemporaryDirectory() as directory:
-                runtime = generate(sim, directory)
-                function = runtime['my_likelihood']
-                self.assertEqual(runtime['loglike_AM_vectorised'].effective_backend, 'numba')
-                points = np.array([theta, theta * 1.00001])
-                self.assertTrue(np.isfinite(function(points)).all())
-                np.testing.assert_allclose(function(points), [function(p) for p in points],
-                                           rtol=2e-10, atol=1e-6)
+        for mode in ('GDR4_ONLY', 'GDR4_HIAD', 'GDR4_HCAT'):
+            with self.subTest(mode=mode), contextlib.redirect_stdout(io.StringIO()):
+                self.check_generated_backend(case, mode)
+
+    def check_generated_backend(self, case, mode):
+        sim = case.simulation(mode)
+        self.assertEqual(sim.astrometry_backend, 'numpy')
+        sim.astrometry_backend = 'numba'
+        sim.set_engine('reddemcee')
+        sim.engine_config['vectorise'] = True
+        sim.load_data('target')
+        model = sim.prepare_joint_model(1)
+        theta = np.array([np.mean(p.limits) if p.name != 'Offset PLX' else 0.
+                          for block in model for p in block[block.C_]])
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = generate(sim, directory)
+            function = runtime['my_likelihood']
+            self.assertEqual(runtime['loglike_AM_vectorised'].effective_backend, 'numba')
+            points = np.array([theta, theta * 1.00001])
+            self.assertTrue(np.isfinite(function(points)).all())
+            np.testing.assert_allclose(function(points), [function(p) for p in points],
+                                       rtol=2e-10, atol=1e-6)
 
 
 class BackendConfigurationTests(unittest.TestCase):

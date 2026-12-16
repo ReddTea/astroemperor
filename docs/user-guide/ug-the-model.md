@@ -22,19 +22,28 @@ Alternatively, [Hou et al.](https://arxiv.org/abs/1104.2612) propose an equivale
 
 This re-parameterisation is used to bound periodically both \\(\bar{\omega}\\) and \\(\phi\\), improving the performance of the sampler while linearising these circular parameters.
 
-In photometric studies, the time of inferior conjunction \\(T_0\\) is often preferred over the phase \\(\phi\\). Consequently, the set (P, K, \\(T_0\\), \\(e_c\\), \\(e_s\\)) is recommended for such applications.
+In EMPEROR, `T_0` is the **time of periastron** in days relative to the orbital reference epoch, not an absolute Julian date or a time of inferior conjunction. Its equivalent phase in radians is `-2 * np.pi * T_0 / P` modulo a full turn.
 
-Different parameterisations for the Keplerian, such as the one shown before, are supported in `emperor`:
+The following table lists the exact parameter names in sampling order. Append
+the planet number when setting a condition (e.g. `lPeriod 1` or `T_0 2`).
 
-| parameterisation                                      | value  |
-|-------------------------------------------------------|--------|
-| (P, K, \\(\phi\\), e, \\(\bar{\omega}\\))             | 0      |
-| (P, K, \\(\phi\\), \\(e_{s}\\), \\(e_{c}\\))          | 1      |
-| (logP, \\(K_{s}\\), \\(K_{c}\\), \\(e_{s}\\), \\(e_{c}\\))| 2      |
-| (P, K, \\(T_0\\), e, \\(\bar{\omega}\\))              | 3      |
-| (P, K, \\(T_0\\), \\(e_{s}\\), \\(e_{c}\\))           | 4      |
-| (P, K, \\(M_0\\), e, \\(\bar{\omega}\\))              | 5      |
+| Code | Sampled parameters |
+| --- | --- |
+| 0 | `Period`, `Amplitude`, `Phase`, `Eccentricity`, `Longitude` |
+| 1 | `Period`, `Amplitude`, `Phase`, `Ecc_sin`, `Ecc_cos` |
+| 2 | `lPeriod`, `Amp_sin`, `Amp_cos`, `Ecc_sin`, `Ecc_cos` |
+| 3 | `Period`, `Amplitude`, `T_0`, `Eccentricity`, `Longitude` |
+| 4 | `Period`, `Amplitude`, `T_0`, `Ecc_sin`, `Ecc_cos` |
+| 5 | `Period`, `Amplitude`, `M0`, `Eccentricity`, `Longitude` |
+| 6 | `lPeriod`, `Amplitude`, `Phase`, `Eccentricity`, `Longitude` |
+| 7 | `lPeriod`, `Amplitude`, `Phase`, `Ecc_sin`, `Ecc_cos` |
 
+`lPeriod` is the natural logarithm of the period in days. Use
+`np.log([1.1, 10_000]).tolist()` for a 1.1–10,000 day interval in codes 2, 6
+and 7. Code 5 uses the same mean anomaly at the reference epoch (radians) as
+code 0, under the name `M0`. Astrometric blocks append `Inclination` and
+`Omega` in radians. Conditions apply to sampled parameters: for code 2,
+`Amplitude` is derived from the two components, not a sampled coordinate.
 
 Adding Keplerians is done when calling the `autorun` method. Furthermore, `emperor` also estimates the minimum-mass and semi-major axis of each planet if the mass of the star is provided.
 
@@ -47,6 +56,20 @@ sim.starmass = 1.12  # mass for 51 Peg
 sim.keplerian_parameterisation = 4  # as seen in the table
 sim.autorun(1, 3)  # from 1 Keplerian, to 3 Keplerians
 ```
+
+An integer applies to every planet. A list specifies one code per planet, in
+order. For example, the following fits two planets, the first using
+`Ecc_sin 1` and `Ecc_cos 1` and the second using `T_0 2`:
+
+```python
+sim.keplerian_parameterisation = [1, 3]
+sim.autorun(2, 2)
+```
+
+Set the codes before building the model. A list does not add planets by itself;
+provide enough entries for the largest model you intend to fit. The joint
+Gaia DR4 modes support all eight codes with `use_c=False`. Equal physical
+orbits give the same predictions, but the priors on sampled coordinates differ.
 
 
 
@@ -150,7 +173,7 @@ Please refer to the excellent documentation of [celerite2](https://celerite2.rea
 For `reddemcee`, enable batch evaluation with:
 
 ```python
-sim.engine_config['vectorised'] = True
+sim.engine_config['vectorise'] = True
 sim.engine_config['gp_solver'] = 'celerite'  # default: compiled solves
 sim.engine_config['gp_chunk_size'] = 1024   # maximum points per internal chunk
 ```

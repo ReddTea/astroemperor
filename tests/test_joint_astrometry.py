@@ -37,6 +37,7 @@ def scans(epoch, release, residual=False, correlated=False):
                              parallax_factor=parallax_factor, tangent_point=(70., -30.),
                              observed=np.cos(angle) * 0.2, covariance=covariance,
                              reference_al=reference_al,
+                             transit_id=np.arange(len(years)) if release == 'DR4' else None,
                              provenance={'release': release, 'recalibrated': residual})
     return sample, design, reference
 

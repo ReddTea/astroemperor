@@ -15,7 +15,6 @@ class StreamedBackendImportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             sim = Simulation()
             sim.set_engine('reddemcee')
-            sim.backend_bool = True
             sim.backend_name = 'streamed'
             sim.saveplace = directory
             (Path(directory) / 'restore' / 'backends').mkdir(parents=True)
@@ -34,7 +33,7 @@ class StreamedBackendImportTests(unittest.TestCase):
                 return np.zeros(np.asarray(theta).shape[:-1])
 
             sampler = reddemcee.PTSampler(8, 2, likelihood, prior,
-                                         ntemps=2, backend=backend, vectorize=True)
+                                         ntemps=2, backend=backend, vectorise=True)
             coordinates = np.random.default_rng(400).normal(size=(2, 8, 2))
             sampler.run_mcmc(coordinates, nsweeps=8, nsteps=1, progress=False)
             chain = backend.get_chain().copy()
@@ -53,9 +52,39 @@ class StreamedBackendImportTests(unittest.TestCase):
                                               last[temperature].coords)
 
             restored_sampler = reddemcee.PTSampler(8, 2, likelihood, prior,
-                                                   ntemps=2, backend=reopened, vectorize=True)
+                                                   ntemps=2, backend=reopened, vectorise=True)
             np.testing.assert_array_equal(restored_sampler.get_chain(), chain)
             self.assertEqual(restored_sampler.backend.iteration, 8)
+
+    def test_backend_cleanup_respects_retention_and_other_files(self):
+        with tempfile.TemporaryDirectory(prefix='emperor backend ') as directory:
+            sim = Simulation()
+            sim.set_engine('reddemcee')
+            sim.engine_config['setup'] = [2, 32, 1, 1]
+            sim.saveplace = directory
+            sim.backend_name = 'model'
+            folder = Path(directory) / 'restore' / 'backends'
+            folder.mkdir(parents=True)
+            for name in ('model.h5', 'model_0.h5', 'model_1.h5', 'other.h5'):
+                (folder / name).touch()
+            sim.save_backends = True
+            sim._delete_backends()
+            self.assertEqual(len(list(folder.iterdir())), 4)
+            sim.save_backends = False
+            sim._delete_backends()
+            self.assertEqual(list(folder.iterdir()), [folder / 'other.h5'])
+
+    def test_dynesty_still_exports_results_with_streaming_default(self):
+        from types import SimpleNamespace
+
+        sim = Simulation()
+        sim.engine__ = SimpleNamespace(__name__='dynesty')
+        sim.backend_name = 'nested'
+        sim.saveplace = '.'
+        code = io.StringIO()
+        sim._save_backend(code)
+        self.assertIn('nested.pkl', code.getvalue())
+        self.assertIn('pickle.dump(sampler.results', code.getvalue())
 
     def test_in_memory_backend_generation_is_unchanged(self):
         sim = Simulation()

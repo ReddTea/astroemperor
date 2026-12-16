@@ -36,7 +36,7 @@ class VectorisedAstrometryTests(unittest.TestCase):
             sim = Simulation()
             sim.set_engine('reddemcee')
         sim.switch_AM, sim.switch_RV = True, bool(model.switch_RV)
-        sim.engine_config['vectorised'] = True
+        sim.engine_config['vectorise'] = True
         sim.model = model
         source = io.StringIO()
         sim._write_likelihood(source)
@@ -129,7 +129,7 @@ class VectorisedAstrometryTests(unittest.TestCase):
             sim.set_engine('reddemcee')
         sim.model = model
         sim.switch_AM = sim.switch_RV = sim.switch_celerite = True
-        sim.engine_config['vectorised'] = True
+        sim.engine_config['vectorise'] = True
         source = io.StringIO()
         sim._write_likelihood(source)
         exec(source.getvalue(), runtime)
@@ -288,7 +288,7 @@ class VectorisedJointAstrometryTests(unittest.TestCase):
                                                       'fit_error_scale': True}}
                 sim.load_data('target')
                 sim.set_engine('reddemcee')
-                sim.engine_config['vectorised'] = True
+                sim.engine_config['vectorise'] = True
                 model = sim.prepare_joint_model(2)
                 theta = np.array([np.mean(p.limits) if p.name != 'Offset PLX' else 0.
                                   for block in model for p in block[block.C_]])

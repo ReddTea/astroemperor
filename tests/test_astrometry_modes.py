@@ -521,6 +521,7 @@ class AstrometryModesTests(unittest.TestCase):
         self.manifest['gaia'] = {'transit_jitter': .4, 'colour_model': 'constrained'}
         self.write_manifest()
         sim = self.simulation()
+        sim.gdr4_transit_binning = False  # Test plot binning on individual CCDs.
         sim.load_data('target')
         model = sim.prepare_joint_model(1)
         theta = point(model)
@@ -553,6 +554,7 @@ class AstrometryModesTests(unittest.TestCase):
         frame['IORB'] = np.arange(len(frame)) // 2
         frame.to_csv(self.am / 'target_hip2.abs', sep=' ', index=False)
         sim = self.simulation('GDR4_HIAD')
+        sim.gdr4_transit_binning = False  # Test plot binning on individual CCDs.
         sim.load_data('target')
         model = sim.prepare_joint_model(1)
         theta = point(model)
@@ -582,6 +584,7 @@ class AstrometryModesTests(unittest.TestCase):
         for incomplete in (False, True):
             with self.subTest(partially_missing=incomplete):
                 sim = self.simulation()
+                sim.gdr4_transit_binning = False  # Test plot binning on individual CCDs.
                 sim.load_data('target')
                 epochs = sim.joint_astrometry_inputs['gaia']
                 if incomplete:

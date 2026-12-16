@@ -116,6 +116,23 @@ class ArrayPriorTests(unittest.TestCase):
         np.testing.assert_allclose(function(points), expected, rtol=1e-13)
         self.assertEqual(function(points[:0]).shape, (0,))
 
+    def test_isotropic_box_keeps_truncation_and_rejects_invalid_walkers(self):
+        limits = [.2, 2.8]
+        logz = np.log(.5 * (np.cos(limits[0]) - np.cos(limits[1])))
+        ordinary = [('Isotropic', 0, limits, logz),
+                    ('Isotropic', 2, [0., np.pi], 0.),
+                    ('Normal', 3, [-2., 2.], [.3, .8, -.2])]
+        function = vectorised_prior(None, [(ordinary, [])], [None, 1., None, None], {})
+        points = np.array([[.2, .2, .5], [2.8, np.pi, 1.], [.5, 0., 0.],
+                           [1., np.nan, .3], [3., .1, 1.], [1., .5, -3.]])
+        with np.errstate(divide='ignore'):
+            expected = [self.scalar['Isotropic'](i, limits, logz)
+                        + self.scalar['Isotropic'](j, [0., np.pi], 0.)
+                        + self.scalar['Normal'](x, [-2., 2.], [.3, .8, -.2])
+                        for i, j, x in points]
+        np.testing.assert_allclose(function(points), expected, atol=1e-13)
+        self.assertEqual(function(points[:0]).shape, (0,))
+
     def test_rejected_blocks_skip_later_mixture_evaluations(self):
         blocks = [([('Uniform', 0, [0., 1.], 0.)], []),
                   ([('GaussianMixture', 1, [-3., 2.], [2])], [])]
@@ -190,7 +207,7 @@ class ArrayPriorTests(unittest.TestCase):
             sim = Simulation()
         sim.model = model
         sim.engine__ = SimpleNamespace(__name__='reddemcee')
-        sim.engine_config = {'vectorised': True}
+        sim.engine_config = {'vectorise': True}
         runtime = dict(np=np, pd=None, cps=cps)
         dependencies = io.StringIO()
         sim._set_dependencies_constants(dependencies)

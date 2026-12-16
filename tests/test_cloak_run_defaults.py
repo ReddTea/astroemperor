@@ -49,7 +49,7 @@ class CloakRunProfileTests(unittest.TestCase):
         engine = config['engine_config']
         self.assertEqual(engine['setup'], [12, 256, 40_000, 1])
         self.assertEqual(engine['ntemps'], 12)
-        self.assertTrue(engine['vectorised'])
+        self.assertTrue(engine['vectorise'])
         self.assertTrue(engine['tsw_history'])
         self.assertTrue(engine['smd_history'])
         self.assertEqual(engine['adapt_tau'], 100)
@@ -89,7 +89,7 @@ class CloakRunProfileTests(unittest.TestCase):
         self.assertEqual(config['engine_config']['ntemps'], 3)
         self.assertEqual(config['engine_config']['betas'], [1., np.sqrt(0.001), 0.])
         self.assertEqual(config['engine_config']['adapt_tau'], 25)
-        self.assertTrue(config['engine_config']['vectorised'])
+        self.assertTrue(config['engine_config']['vectorise'])
         self.assertEqual(config['run_config']['burnin'], 0.2)
         self.assertEqual(config['plot_posteriors']['temps'], [0, 1])
         config['engine_config']['setup'][0] = 5
@@ -100,6 +100,28 @@ class CloakRunProfileTests(unittest.TestCase):
         explicit = run_configuration({'engine_config': {'setup': [3, 20, 60, 2],
                                                         'betas': [1., .2, 0.]}})
         self.assertEqual(explicit['engine_config']['betas'], [1., .2, 0.])
+
+    def test_saved_vectorisation_keys_migrate_before_default_merge(self):
+        for legacy_key in ('vectorised', 'vectorize'):
+            for value in (False, True):
+                with self.subTest(key=legacy_key, value=value):
+                    overrides = {'engine_config': {legacy_key: value}}
+                    original = deepcopy(overrides)
+                    engine = run_configuration(overrides)['engine_config']
+                    self.assertIs(engine['vectorise'], value)
+                    if not value:
+                        self.assertFalse(engine['batch_temperatures'])
+                    self.assertNotIn(legacy_key, engine)
+                    self.assertEqual(overrides, original)
+
+    def test_canonical_vectorise_overrides_legacy_saved_value(self):
+        for value in (False, True):
+            engine = run_configuration({'engine_config': {
+                'vectorise': value, 'vectorised': not value,
+                'vectorize': not value}})['engine_config']
+            self.assertIs(engine['vectorise'], value)
+            self.assertNotIn('vectorised', engine)
+            self.assertNotIn('vectorize', engine)
 
     def test_other_engine_keeps_its_own_engine_options(self):
         config = run_configuration({'engine': 'dynesty',
@@ -174,7 +196,7 @@ class CloakNativeRunDefaultsTests(unittest.TestCase):
         sim = self.prepare()
         self.assertEqual(sim.engine__.__name__, 'reddemcee')
         self.assertEqual(list(sim.engine_config['setup']), [12, 256, 40_000, 1])
-        self.assertTrue(sim.engine_config['vectorised'])
+        self.assertTrue(sim.engine_config['vectorise'])
         self.assertEqual(sim.run_config['burnin'], .5)
         self.assertEqual(sim.multiprocess_method, 1)
         self.assertFalse(sim.backend_bool)

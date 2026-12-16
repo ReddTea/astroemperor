@@ -26,14 +26,18 @@ More information on `reddemcee`'s options can be found on [reddemcee's documenta
 |---------------|------------|------------------------------------------------|
 | setup         | list       | [ntemps, nwalkers, nsweeps, nsteps]            |
 | betas         | (opt) list | The specific temperature ladder to start with. |
-| moves         | (opt) list | moves used by the sampler                      |
+| moves         | (opt) list | Weighted move dictionaries: `name` is `stretch` or `de`, `weight` defaults to 1, and other keys are passed to the move. `None` uses reddemcee's default Stretch move. |
 | tsw_history   | (opt) bool | Saves the temperature swap rate. |
 | smd_history   | (opt) bool | Saves the swap mean distance.    |
 | adapt_mode    | str        | Uses different adaptation schemes.             |
 | adapt_tau     | float      | Ladder adaptation decay timescale.             |
-| adapt_nu      | float      | Ladder adaptation decay rate.                  |
+| adapt_nu      | float      | Divisor of the SAR adjustment. Larger values slow adaptation. |
 | progress      | bool       | Wheter to display the progress bar.            |
-| vectorised    | bool       | Evaluates batches of walkers and bypasses the multiprocessing pool. Defaults to `False`. |
+| vectorise     | bool       | Evaluates batches of walkers and bypasses the multiprocessing pool. Defaults to `True`. |
+| batch_temperatures | bool | Batches vectorised evaluations across temperatures. Requires `vectorise=True`. Defaults to `True`. Disable both options for scalar sampling. |
+| vectorise_workers | int | Number of workers for vectorised likelihoods. Defaults to `1`. |
+| jit           | bool       | Uses Numba for reddemcee proposals, swaps, and reweighting. Requires `batch_temperatures=True` and Numba. Defaults to `False`. |
+| seed          | (opt) int  | Seeds initial walkers, proposals, swaps, stellar-mass draws, and optional Gaussian-mixture fits. Defaults to `None`. Saved sampler RNG state takes precedence when resuming. |
 
 As an example, after setting the engine, you could change the number of [ntemps, nwalkers, nsweeps, nsteps] to use in the run, the temperature adaptation rate, and the initial inverse temperatures:
 
@@ -42,6 +46,17 @@ sim.engine_config['setup'] = [5, 200, 1000, 1]
 sim.engine_config['adapt_nu'] = 0.5
 sim.engine_config['betas'] = [1.0, 0.624, 0.3673, 0.3414, 0.]
 ```
+
+For a mixture of Stretch and differential evolution moves, specify the weights below. reddemcee normalises them.
+
+```python
+sim.engine_config.update(
+    moves=[dict(name='stretch', a=1.6, weight=0.4), dict(name='de', weight=0.6)],
+    adapt_mode='SAR', adapt_tau=100, adapt_nu=1,
+)
+```
+
+With SAR, the adjustment multiplier at iteration `t` is `adapt_tau / ((adapt_tau + t) * adapt_nu)`. Compare the drift of finite temperatures and the spread of adjacent-pair swap rates after burn-in. A flat ladder alone does not establish good mixing.
 
 
 
