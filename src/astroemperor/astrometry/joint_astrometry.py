@@ -566,6 +566,8 @@ class _AstrometricTerm:
 class JointAstrometry:
     """Bind shared state and mission terms to expanded EMPEROR parameter indices."""
 
+    orbit_transforms = ()  # Existing saved models used direct coordinates.
+
     def __init__(self, datasets, reference, phase_epoch, offset_slice, velocity_index,
                  noise_indices, orbit_slices, orbit_time_scale='tcb'):
         validate_time_scale(orbit_time_scale)
@@ -583,9 +585,15 @@ class JointAstrometry:
     def state(self, theta):
         return barycentric_state(self.reference, theta[self.offset_slice], theta[self.velocity_index])
 
+    def orbits(self, theta):
+        if self.orbit_transforms:
+            from ..param_repo import physical_orbit_parameters
+            theta = physical_orbit_parameters(theta, self.orbit_transforms)
+        return [theta[..., s] for s in self.orbit_slices]
+
     def components(self, theta, diagnostics=False):
         state = self.state(theta)
-        orbits = [theta[s] for s in self.orbit_slices]
+        orbits = self.orbits(theta)
         if not physical_state_mask(state) or any(not physical_orbit_mask(orbit) for orbit in orbits):
             state = None
         return {name: term.evaluate(state, orbits, self.phase_epoch,

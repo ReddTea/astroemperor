@@ -36,6 +36,41 @@ def format_mixture_posterior(mixture, digits=3):
     return f'𝛴{count}~~𝓝 ({mean}, {sigma})'
 
 
+def physical_orbit_parameters(theta, transforms):
+    """Convert expanded astrometric orbits to (P, K, phase, e, omega, i, node).
+
+    Keep the sampled coordinates intact for priors and reporting. Each transform
+    applies to the final axis of either one parameter vector or a walker batch.
+    """
+    if not transforms:
+        return theta
+    result = np.array(theta, dtype=float, copy=True)
+    for indices, code in transforms:
+        if code not in range(8):
+            raise ValueError(f'Unsupported astrometric orbit transform: {code}')
+        orbit = result[..., indices]
+        if code in (2, 6, 7):
+            orbit[..., 0] = np.exp(orbit[..., 0])
+        if code == 2:
+            sine, cosine = orbit[..., 1], orbit[..., 2]
+            amplitude = sine**2 + cosine**2
+            phase = np.arctan2(sine, cosine) % (2 * np.pi)
+            orbit[..., 1] = amplitude
+            orbit[..., 2] = np.where(amplitude == 0, 0., phase)
+        if code in (1, 2, 4, 7):
+            sine, cosine = orbit[..., 3], orbit[..., 4]
+            ecc = sine**2 + cosine**2
+            omega = np.arctan2(sine, cosine) % (2 * np.pi)
+            orbit[..., 3] = ecc
+            threshold = 1e-5 if code in (2, 4) else 1e-6
+            orbit[..., 4] = np.where(ecc < threshold, 0., omega)
+        if code in (3, 4):
+            # T_0 is measured in days relative to the orbital epoch.
+            with np.errstate(divide='ignore', invalid='ignore'):
+                orbit[..., 2] = -2 * np.pi * orbit[..., 2] / orbit[..., 0]
+    return result
+
+
 class ParameterLayout:
     """Restore fixed values along the last axis of a parameter vector or batch."""
 
@@ -75,6 +110,7 @@ class ParameterLayout:
 
 
 VELOCITY_UNIT = r'($\frac{m}{s}$)'
+SQRT_VELOCITY_UNIT = r'($\sqrt{\mathrm{m/s}}$)'
 DAYS_UNIT = '(Days)'
 RADIANS_UNIT = '(rad)'
 
@@ -146,13 +182,13 @@ dLongitude = parameter_spec({'name':'Longitude',
 ######
 
 dlPeriod = parameter_spec({'name':'lPeriod',
-            'unit':DAYS_UNIT,
+            'unit':'',
             'mininame':r'\ln_P',
             'texname':r'\ln P',
             })
 
 dAmp_sin = parameter_spec({'name':'Amp_sin',
-            'unit':VELOCITY_UNIT,
+            'unit':SQRT_VELOCITY_UNIT,
             'is_hou':True,
             'mininame':'Kₛᵢₙ',
             'texname':r'K_{\sin}',
@@ -160,7 +196,7 @@ dAmp_sin = parameter_spec({'name':'Amp_sin',
 
 
 dAmp_cos = parameter_spec({'name':'Amp_cos',
-            'unit':RADIANS_UNIT,
+            'unit':SQRT_VELOCITY_UNIT,
             'is_hou':True,
             'mininame':'Kₖₒₛ',
             'texname':r'K_{\cos}',
@@ -174,7 +210,7 @@ dEcc_sin = parameter_spec({'name':'Ecc_sin',
             })
 
 dEcc_cos = parameter_spec({'name':'Ecc_cos',
-            'unit':RADIANS_UNIT,
+            'unit':'',
             'is_hou':True,
             'mininame':'eₖₒₛ',
             'texname':r'e_{\cos}',
@@ -189,7 +225,8 @@ dT_0 = parameter_spec({'name':'T_0',
             })
 
 dM0 = parameter_spec({'name':'M0',
-       'unit':DAYS_UNIT,
+       'unit':RADIANS_UNIT,
+       'is_circular':True,
        'mininame':'M₀',
        'texname':r'M_0',
        })

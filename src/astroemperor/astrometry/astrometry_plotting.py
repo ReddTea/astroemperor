@@ -430,7 +430,7 @@ def plot_joint(model, input_theta, options=None, filename='astrometry_model', ga
     if any(not np.isfinite(report['loglike']) for report in reports.values()):
         raise ValueError('Cannot plot an invalid joint astrometric prediction')
     state = joint.state(theta)
-    orbits = [theta[s] for s in joint.orbit_slices]
+    orbits = joint.orbits(theta)
     mode = ('GDR4_HIAD' if 'Hipparcos IAD' in reports else
             'GDR4_HCAT' if 'Hipparcos catalogue' in reports else 'GDR4_ONLY')
     times = np.concatenate([term.geometry.times for term in terms.values()])

@@ -331,7 +331,7 @@ class ReddModel(object):
                                 'cornums':self.cornums,
                                 }
 
-    def write_model(self, loc=None, tail=''):  # sourcery skip: remove-empty-nested-block, remove-redundant-if
+    def write_model(self, loc=None, tail='', *, mapped_rv=False, mapped_joint=False):  # sourcery skip: remove-empty-nested-block, remove-redundant-if
         if loc is None:
             loc = getattr(self, 'output_location', None)
             if loc is None:
@@ -354,10 +354,10 @@ class ReddModel(object):
         model_func_name = 'my_model'
         with open(fname, 'w') as f:
             if self.switch_RV:
-                self._write_data_RV(f, saveloc, tail)
+                self._write_data_RV(f, saveloc, tail, mapped_rv)
 
             if self.joint_astrometry:
-                self._write_joint_astrometry(f, saveloc, tail)
+                self._write_joint_astrometry(f, saveloc, tail, mapped_joint)
             elif self.switch_AM:
                self._write_data_AM(f, saveloc, tail)
 
@@ -386,26 +386,38 @@ class ReddModel(object):
         return fname
 
 
-    def _write_data_RV(self, f, saveloc, tail):
-        f.write(f'''
-# BEGIN WRITE_DATA_RV FROM MODEL
-my_data = pd.read_csv({(saveloc + 'temp_data' + tail + '.csv')!r}, index_col=0)
-
+    def _write_data_RV(self, f, saveloc, tail, mapped=False):
+        csv = saveloc + 'temp_data' + tail + '.csv'
+        if mapped:
+            import pandas as pd
+            # Parse the same CSV as the parent to preserve floating point
+            # round trips. All workers share the resulting read-only pages.
+            table = pd.read_csv(csv, index_col=0)
+            path = saveloc + 'worker_rv' + tail + '.npy'
+            np.save(path, table[['BJD', 'RV', 'eRV', 'Flag']].to_records(index=False),
+                    allow_pickle=False)
+            f.write(f'''
+if globals().get('_mapped_rv_worker', False):
+    _rv_data = np.load({path!r}, mmap_mode='r', allow_pickle=False)
+    X_, Y_, YERR_, _rv_flags = (_rv_data[k] for k in ('BJD', 'RV', 'eRV', 'Flag'))
+else:
+''')
+        import textwrap
+        f.write(textwrap.indent(f'''
+my_data = pd.read_csv({csv!r}, index_col=0)
 X_ = my_data['BJD'].values
 Y_ = my_data['RV'].values
 YERR_ = my_data['eRV'].values
+_rv_flags = my_data['Flag'].values if 'Flag' in my_data else None
+''', '    ' if mapped else ''))
+        f.write('''
 ndat = len(X_)
-
-X_day = my_data['BJD'].values
-X_year = my_data['BJD'].values / 365.25
-
-''')        
-
-
-
+X_day = X_
+X_year = X_ / 365.25
+''')
         for n in range(self.nins__):
             f.write(f'''
-mask{n+1} = (my_data['Flag'] == {n+1}).values
+mask{n+1} = _rv_flags == {n+1}
 ndat{n+1} = np.sum(mask{n+1})
 ''')
         sum_cornums = np.sum(self.cornums) or 0
@@ -611,11 +623,17 @@ else:
         for instrument in range(1, self.nins__ + 1):
             block.write_model(stream, number_=instrument)
 
+    @property
+    def orbit_transforms(self):
+        return [(b.slice, b.parameterisation) for b in self if b.type_ == 'Keplerian'
+                and b.astrometry_bool and b.parameterisation not in (0, 5)]
+
     def _write_model_RV(self, f, model_func_name):
         f.write(f'''
 
-from astroemperor.param_repo import ParameterLayout
+from astroemperor.param_repo import ParameterLayout, physical_orbit_parameters
 _rv_parameter_layout = ParameterLayout(mod_fixed_)
+_rv_orbit_transforms = {self.orbit_transforms!r}
 
 def {model_func_name}(theta):
     theta = (_rv_parameter_layout.expand(theta, dtype=None) if _rv_parameter_layout.nfull
@@ -625,6 +643,8 @@ def {model_func_name}(theta):
     err20 = YERR_ ** 2
 ''')
 
+        if self.orbit_transforms:
+            f.write('    theta = physical_orbit_parameters(theta, _rv_orbit_transforms)\n')
         if self.joint_astrometry:
             f.write('    model0 += joint_rv_barycentric(theta)\n')
 
@@ -694,7 +714,7 @@ def {model_func_name}(theta):
                                                                         self.rv_gp_slice))
 
 
-    def _write_joint_astrometry(self, f, saveloc, tail):
+    def _write_joint_astrometry(self, f, saveloc, tail, mapped=False):
         from .astrometry.joint_astrometry import JointAstrometry
 
         settings = self.joint_astrometry
@@ -714,19 +734,34 @@ def {model_func_name}(theta):
             settings['datasets'], settings['reference'], settings['phase_epoch'], offset.slice,
             block.slice.start, indices, [b.slice for b in self if b.type_ == 'Keplerian'],
             orbit_time_scale=settings['rv_time_scale'])
+        runtime.orbit_transforms = self.orbit_transforms
         grid = settings.get('gdr4_transit_grid')
         if grid is not None:
             runtime.terms['Gaia DR4'].transit_orbit_grid = grid
         filename = f'{saveloc}joint_astrometry{tail}.pkl'
         with open(filename, 'wb') as stream:
             pickle.dump(runtime, stream)
-        f.write(f'''
+        f.write('''
 import pickle
 from astroemperor.param_repo import ParameterLayout
 _joint_parameter_layout = ParameterLayout(mod_fixed_)
-
-with open({filename!r}, 'rb') as stream:
-    joint_astrometry = pickle.load(stream)
+''')
+        if mapped:
+            import joblib
+            # Protocol-independent memory mapping for nested numerical
+            # arrays. Keep the original pickle for reports and reloads.
+            shared = filename + '.joblib'
+            joblib.dump(runtime, shared, compress=0)
+            f.write(f'''
+if globals().get('_likelihood_worker', False):
+    import joblib
+    joint_astrometry = joblib.load({shared!r}, mmap_mode='r')
+else:
+''')
+        prefix = '    ' if mapped else ''
+        f.write(f'''
+{prefix}with open({filename!r}, 'rb') as stream:
+{prefix}    joint_astrometry = pickle.load(stream)
 
 joint_rv_times = np.array({np.asarray(settings['rv_times'], dtype=float).tolist()!r}, dtype=float)
 
@@ -764,6 +799,7 @@ def loglike_AM(theta):
         kepler_slices = [block.slice for block in self if block.type_ == 'Keplerian']
         f.write(f'\nAM_OFFSET_SLICE = {offset.slice!r}\n')
         f.write(f'AM_KEPLER_SLICES = {kepler_slices!r}\n')
+        f.write(f'AM_ORBIT_TRANSFORMS = {self.orbit_transforms!r}\n')
         f.write(f'AM_JITTER_INDICES = {indices!r}\n')
         f.write(f'AM_SCALAR_INDICES = {scalar_indices!r}\n')
         with open(get_support('astrometry/model.scr')) as stream:

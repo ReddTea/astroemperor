@@ -3,11 +3,20 @@
 # -*- coding: utf-8 -*-
 
 # Metadata about the package
-__version__ = '1.1.3'
+__version__ = '1.2.0'
 __name__ = 'astroemperor'
 __url__ = "https://astroemperor.readthedocs.io"
 
-from .emp import Simulation
+def __getattr__(name):
+    # Generated likelihoods import numerical submodules, not the simulation,
+    # plotting, reporting or model-building stack.
+    if name == 'Simulation':
+        from .emp import Simulation
+        import sys
+        sys.modules[__name__].Simulation = Simulation
+        return Simulation
+    raise AttributeError(name)
+
 
 
 def _register_legacy_imports():

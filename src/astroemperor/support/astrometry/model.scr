@@ -1,5 +1,5 @@
 from astroemperor.astrometry.astrometry_geometry import tangent_plane as _tangent_plane
-from astroemperor.param_repo import ParameterLayout
+from astroemperor.param_repo import ParameterLayout, physical_orbit_parameters
 from astroemperor.globals import LEGACY_MAS_PER_RAD
 
 _am_parameter_layout = ParameterLayout(mod_fixed_)
@@ -9,7 +9,8 @@ def _expanded_am_theta(theta):
     # Standalone model-source callers may omit fixed-parameter metadata.
     if not _am_parameter_layout.nfull:
         return np.asarray(theta)
-    return _am_parameter_layout.expand(theta, allow_full=False, dtype=None)
+    expanded = _am_parameter_layout.expand(theta, allow_full=False, dtype=None)
+    return physical_orbit_parameters(expanded, globals().get('AM_ORBIT_TRANSFORMS', ()))
 
 
 def dra_star_mas(ra2_deg, dec2_deg, ra1_deg, dec1_deg):

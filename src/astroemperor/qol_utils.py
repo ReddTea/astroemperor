@@ -1253,7 +1253,8 @@ class GaussianMixture_addon(GaussianMixture):
 
 
 class GM_Estimator:
-    def __init__(self):
+    def __init__(self, random_state=None):
+        self.random_state = random_state
         # This one is per param
         self.gm_estimator = None
         self.max_n_components = 5
@@ -1268,7 +1269,8 @@ class GM_Estimator:
         chain_p = chain_p[:, np.newaxis]
 
         for n in range(self.max_n_components):
-            gm = GaussianMixture_addon(name, unit, **{'n_components':n+1}).fit(chain_p)
+            gm = GaussianMixture_addon(name, unit, n_components=n + 1,
+                                       random_state=self.random_state).fit(chain_p)
             gm.update()
             mu = gm.means_
             sel_bic = gm.bic(mu)

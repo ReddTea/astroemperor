@@ -18,10 +18,12 @@ def bin_gdr4_transits(epochs):
     if not isinstance(epochs, EpochAstrometry):
         raise ValueError('GDR4 transit binning requires epoch astrometry')
     if epochs.transit_id is None:
-        raise ValueError('GDR4 transit binning requires an ID for every CCD')
+        raise ValueError('GDR4 transit binning requires an ID for every CCD; '
+                         'set gdr4_transit_binning=False before load_data() to fit individual CCDs')
     groups, identifiers = pd.factorize(np.asarray(epochs.transit_id), sort=False)
     if (groups < 0).any():
-        raise ValueError('GDR4 transit binning requires nonmissing transit IDs')
+        raise ValueError('GDR4 transit binning requires nonmissing transit IDs; '
+                         'set gdr4_transit_binning=False before load_data() to fit individual CCDs')
     weights = np.zeros((len(identifiers), len(epochs.times)))
     counts = np.bincount(groups)
     for group in range(len(identifiers)):

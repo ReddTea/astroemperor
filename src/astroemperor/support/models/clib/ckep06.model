@@ -1,0 +1,2 @@
+    log_period, A, phase, ecc, w = theta[{}]
+    model0 += calc_rv0(X_, np.exp(log_period), A, phase, ecc, w)

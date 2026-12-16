@@ -14,8 +14,7 @@ def keplerian(parameters, times, parameterisation):
     if parameterisation == 2:
         amp_sin, amp_cos = amplitude, phase
         amplitude = amp_sin**2 + amp_cos**2
-        phase = np.arccos(amp_cos / np.sqrt(amplitude))
-        phase = np.where(amp_sin < 0, 2 * np.pi - phase, phase)
+        phase = np.arctan2(amp_sin, amp_cos) % (2 * np.pi)
     if parameterisation in (1, 2, 4, 7):
         sine, cosine = eccentricity, longitude
         eccentricity = sine**2 + cosine**2

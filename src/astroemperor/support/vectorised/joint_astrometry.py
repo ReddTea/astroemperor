@@ -60,17 +60,18 @@ def predict_al(data, states, orbits, phase_epoch, orbit_elapsed=None, tangent_ba
         cos_e, sin_e, root = (coordinates(orbit, elapsed) if orbit_grid is None
                              else orbit_grid.coordinates(orbit))
         x, y = cos_e - ecc, root * sin_e
-        u, v = np.cos(omega) * x - np.sin(omega) * y, np.sin(omega) * x + np.cos(omega) * y
         sin_inc, cos_inc, sin_node, cos_node = np.sin(inc), np.cos(inc), np.sin(node), np.cos(node)
         axis = amplitude * period * DAY_S * root / (2 * np.pi * sin_inc * AU_M)
         axis = axis * states[:, 2, None] / MAS_PER_RAD
-        reflex_east = u * sin_node + v * cos_node * cos_inc
-        reflex_north = u * cos_node - v * sin_node * cos_inc
-        reflex_radial = v * sin_inc
+        # Rotate the two orbit axes once per walker. Only x and y vary by epoch.
+        along = sin_node * east + cos_node * north
+        across = cos_inc * (cos_node * east - sin_node * north) + sin_inc * radial
+        cw, sw = np.cos(omega), np.sin(omega)
+        x_axis = axis * (cw * along + sw * across)
+        y_axis = axis * (cw * across - sw * along)
         for coordinate in range(3):
-            position[coordinate] += axis * (reflex_east * east[:, coordinate, None]
-                                            + reflex_north * north[:, coordinate, None]
-                                            + reflex_radial * radial[:, coordinate, None])
+            position[coordinate] += (x * x_axis[:, coordinate, None]
+                                     + y * y_axis[:, coordinate, None])
     denominator = position[0]
     if data.parallax_factor_radial is not None:
         denominator += data.parallax_factor_radial * states[:, 2, None] / MAS_PER_RAD
@@ -96,6 +97,12 @@ def gaussian(residual, covariance, calibration, transit_covariance=None, scale=N
     if transit_covariance is not None:
         scale = np.broadcast_to(scale, (len(residual),))
     diagonal = covariance.ndim == 2
+    if diagonal and transit_covariance is None and not calibration.shape[1]:
+        # No factorisation or row selection is needed for independent errors.
+        with np.errstate(invalid='ignore', divide='ignore', over='ignore'):
+            chi2 = ((residual / np.sqrt(covariance))**2).sum(axis=1)
+            values = -.5 * (chi2 + np.log(covariance).sum(axis=1) + residual.shape[1] * LOG_2PI)
+        return np.where(np.isfinite(values), values, -np.inf)
     valid = np.isfinite(residual).all(axis=1)
     if transit_covariance is not None:
         with np.errstate(over='ignore', invalid='ignore'):
@@ -172,7 +179,7 @@ class JointAstrometryModel:
 
     def _components(self, theta):
         states = self.states(theta)
-        orbits = [theta[:, indices] for indices in self.joint.orbit_slices]
+        orbits = self.joint.orbits(theta)
         physical = physical_state_mask(states)
         for orbit in orbits:
             physical &= physical_orbit_mask(orbit)
@@ -183,22 +190,34 @@ class JointAstrometryModel:
             result[name] = np.full(len(theta), -np.inf)
             if not valid.any():
                 continue
-            prediction = predict_al(term.geometry, states[valid], [orbit[valid] for orbit in orbits],
-                                    self.joint.phase_epoch, term.orbit_elapsed, self.tangent_bases[name],
-                                    orbit_grid=getattr(term, 'transit_orbit_grid', None))
-            if isinstance(term.data, CatalogueAstrometry):
-                prediction = term.data.reference + prediction @ term.data.operator.T
-            prediction += term.calibration_mean
-            transit_covariance = getattr(term, 'transit_covariance', None)
-            baseline = term.data.covariance if transit_covariance is None else transit_covariance.diagonal
-            jitter_kernel = term.jitter_kernel if transit_covariance is None else 1.
-            axes = (None,) * baseline.ndim
-            with np.errstate(divide='ignore', over='ignore', invalid='ignore'):
-                covariance = (scale[valid][(slice(None),) + axes]**2 * baseline
-                              + jitter[valid][(slice(None),) + axes]**2 * jitter_kernel)
-            result[name][valid] = gaussian(term.data.observed - prediction, covariance,
-                                           term.calibration_factor, transit_covariance, scale[valid])
+            selected = slice(None) if valid.all() else valid
+            result[name][selected] = self._evaluate_term(
+                name, term, states[selected], [orbit[selected] for orbit in orbits],
+                jitter[selected], scale[selected])
         return result
+
+    def _evaluate_term(self, name, term, states, orbits, jitter, scale):
+        """Evaluate one mission after physical and mission-specific noise checks."""
+        prediction = predict_al(term.geometry, states, orbits,
+                                self.joint.phase_epoch, term.orbit_elapsed, self.tangent_bases[name],
+                                orbit_grid=getattr(term, 'transit_orbit_grid', None))
+        return self._measurement_loglike(term, prediction, jitter, scale)
+
+    @staticmethod
+    def _measurement_loglike(term, prediction, jitter, scale):
+        """Apply the measurement operator and the full normalised noise model."""
+        if isinstance(term.data, CatalogueAstrometry):
+            prediction = term.data.reference + prediction @ term.data.operator.T
+        prediction += term.calibration_mean
+        transit_covariance = getattr(term, 'transit_covariance', None)
+        baseline = term.data.covariance if transit_covariance is None else transit_covariance.diagonal
+        jitter_kernel = term.jitter_kernel if transit_covariance is None else 1.
+        axes = (None,) * baseline.ndim
+        with np.errstate(divide='ignore', over='ignore', invalid='ignore'):
+            covariance = (scale[(slice(None),) + axes]**2 * baseline
+                          + jitter[(slice(None),) + axes]**2 * jitter_kernel)
+        return gaussian(term.data.observed - prediction, covariance,
+                        term.calibration_factor, transit_covariance, scale)
 
     def components(self, theta):
         theta = expand(theta, self.parameter_layout)

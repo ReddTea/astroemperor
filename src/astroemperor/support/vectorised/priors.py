@@ -90,18 +90,24 @@ def hill_prior(coordinates, args):
 
 
 def _gaussian_box_terms(blocks):
-    """Precompute the common Uniform/Normal case for small walker batches."""
+    """Precompute independent bounded uniforms, normals and inclinations."""
     indices, lower, upper, normal_indices, means, sigmas, constants = [], [], [], [], [], [], []
+    inclinations = []
     for ordinary, derived in blocks:
         if derived:
             return None
         for name, index, limits, args in ordinary:
-            if name not in ('Uniform', 'Normal') or not np.isfinite(limits).all():
+            if name not in ('Uniform', 'Normal', 'Isotropic') or not np.isfinite(limits).all():
                 return None
             if name == 'Uniform':
                 if not np.isfinite(args):
                     return None
                 constants.append(args)
+            elif name == 'Isotropic':
+                if not np.isfinite(args) or not 0 <= limits[0] <= limits[1] <= np.pi:
+                    return None
+                inclinations.append(index)
+                constants.append(-args)
             else:
                 mean, sigma, logz = args
                 if not np.isfinite(args).all() or sigma <= 0:
@@ -115,7 +121,7 @@ def _gaussian_box_terms(blocks):
             upper.append(limits[1])
     return (np.asarray(indices, dtype=int), np.asarray(lower), np.asarray(upper),
             np.asarray(normal_indices, dtype=int), np.asarray(means),
-            np.asarray(sigmas), float(sum(constants)))
+            np.asarray(sigmas), float(sum(constants)), inclinations)
 
 
 def vectorised_prior(scalar, blocks, fixed, mixtures):
@@ -138,12 +144,14 @@ def vectorised_prior(scalar, blocks, fixed, mixtures):
             raise ValueError(f'Expected (npoints, {layout.nfree}) free parameters')
         theta = layout.expand(theta, allow_full=False)
         if gaussian_box is not None:
-            indices, lower, upper, normal_indices, means, sigmas, constant = gaussian_box
+            indices, lower, upper, normal_indices, means, sigmas, constant, inclinations = gaussian_box
             parameters = theta[:, indices]
             inside = ((lower <= parameters) & (parameters <= upper)).all(axis=1)
-            with np.errstate(over='ignore', invalid='ignore'):
+            with np.errstate(divide='ignore', over='ignore', invalid='ignore'):
                 values = constant - 0.5 * np.sum(
                     ((theta[:, normal_indices] - means) / sigmas)**2, axis=1)
+                for index in inclinations:
+                    values += np.log(0.5 * np.sin(theta[:, index]))
             return np.where(inside, values, -np.inf)
         result = np.zeros(len(theta))
         active = np.ones(len(theta), dtype=bool)

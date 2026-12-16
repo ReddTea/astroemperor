@@ -15,12 +15,15 @@ import os
 import sys
 import gc
 import itertools
+import io
+import textwrap
 import json
 from hashlib import sha256
 from subprocess import run as run_subprocess
 from pathlib import Path
 from .qol_utils import DataWrapper, reddlog, Debugger, create_directory_structure, get_support, get_run_temp_directory, load_generated_module, GM_Estimator, adjust_table_tex, sec_to_clock
-from .math_utils import find_confidence_intervals, cps, delinearize, adelinearize, hdi_of_samples, hdi_of_chain
+from .math_utils import (find_confidence_intervals, cps, delinearize, adelinearize,
+                         ensemble_autocorr_time, median_and_intervals)
 from .param_repo import format_mixture_posterior
 from .reporting import (CONFIDENCE_MASSES, CHAIN_SUMMARY_COLUMNS,
                         CONSOLE_STATISTICS, DATA_STATISTICS, LATEX_STATISTICS,
@@ -32,7 +35,7 @@ from .block_repo import (AccelerationBlock, AstrometryJitterBlock,
                          CeleriteBlock, JitterBlock, JointAstrometryParameters,
                          KeplerianBlock, MOAVBlock, MagneticCycleBlock,
                          OffsetBlock, SAIBlock, SAIPROBlock, SinusoidBlock,
-                         SmartSetter, validate_joint_noise_parameter)
+                         SmartSetter, planet_parameterisation, validate_joint_noise_parameter)
 from .emp_model  import ReddModel
 from .canvas import plot_GM_Estimator, plot_beta_density, plot_trace2, plot_KeplerianModel, super_plots, plot_histograms, plot_betas, plot_rates, plot_AstrometricModel, plot_corner_dfm, plot_hipparcos, plot_gdr4
 from .astrometry.astrometry_plotting import default_plot_options
@@ -63,13 +66,13 @@ def _report_value(value):
 class emp_retainer(object):
     NONETHINGS = ['starname', 'betas', 'saveplace', 'ndim__',
                   'instrument_names_RV', 'instrument_names_AM', 'instrument_names_PM',
-                  'backend_name', 'backend_bool']
+                  'backend_name']
     SWITCHES_F = ['switch_RV', 'switch_SA', 'switch_SA_pro',
                     'switch_dynamics', 'dynamics_already_included',
                     'switch_celerite', 'switch_AM', 'switch_PM', 'switch_inclination',
-                    'FPTS', 'save_all', 'save_plots', 'use_c', 'gaussian_mixtures_fit']
+                    'FPTS', 'save_all', 'save_plots', 'save_backends', 'use_c', 'gaussian_mixtures_fit']
     SWITCHES_T = ['switch_first_run', 'switch_evidence', 'switch_jitter',
-                      'save_log', 'save_log_simple', 'save_backends', 'debug_first']
+                      'save_log', 'save_log_simple', 'backend_bool', 'debug_first']
     EMPTYLISTS = ['blocks__', 'model', 'conds', 'general_dependencies', 'model_dependencies']
     ZEROTHINGS = ['kplanets__', 'nins__','acceleration', 'keplerian_parameterisation']
     EMPTYSTRINGS = ['save_loc', 'read_loc']
@@ -141,8 +144,8 @@ class emp_retainer(object):
         self.astrometry_iad_options = {}
         self.astrometry_reference = None  # 'gdr4'
         self.astrometry_orbit_limits = {'period': None, 'amplitude': None}
-        self.astrometry_backend = 'numpy'  # 'numba' opts into the compiled vectorised GDR4 path
-        self.gdr4_transit_binning = False  # set before load_data(); weighted transit means
+        self.astrometry_backend = 'numpy'  # 'numba' compiles Gaia and Hipparcos trajectories
+        self.gdr4_transit_binning = True  # set before load_data(); weighted transit means
         self.gdr4_transit_acceleration = False  # set before load_data(); retains every CCD
         self.astrometry_mode = None  # automatic selection; GDR4_ONLY explicitly omits Hipparcos
         self._hipparcos_compat = None
@@ -204,47 +207,75 @@ class emp_scribe(object):
         if self.switch_celerite:
             self._write_kernels(self.saveplace)
 
+        parallel = (self.engine__.__name__ == 'reddemcee'
+                    and self.engine_config.get('vectorise')
+                    and self.engine_config.get('vectorise_workers', 1) > 1)
+        # Keep the DataFrame path for custom/legacy models that need pandas.
+        mapped_rv = (parallel and self.switch_RV and not self.switch_celerite
+                     and (not self.switch_AM or self._joint_settings)
+                     and all(b.model_script == 'offset00.model' for b in self.model if b.type_ == 'Offset')
+                     and all(b.type_ in ('Keplerian', 'Offset', 'Jitter', 'AstrometryOffset',
+                                         'AstrometryJitter', 'JointAstrometry') for b in self.model))
         with open(self._temp_script_path(), 'w') as f:
-            f.write(open(get_support(f'init_{self.engine__.__name__}.scr')).read())
+            if parallel:
+                f.write('''from multiprocessing import current_process, parent_process
+_likelihood_worker = (__name__ != '__main__' and
+                      (__name__ == '__mp_main__' or parent_process() is not None
+                       or getattr(current_process(), '_inheriting', False)))
+''')
+                f.write(f'_mapped_rv_worker = _likelihood_worker and {bool(mapped_rv)}\n')
+            f.write(Path(get_support(f'init_{self.engine__.__name__}.scr')).read_text())
             self.debug.debug_script(f,
 f'''import time
 debug_timer = {self.time_init}
 print('{self.temp_script}   : INIT | ', time.time()-debug_timer)''')
 
             # Dependencies
-            self._set_dependencies_constants(f)
+            self._set_dependencies_constants(f, parallel=parallel)
 
             # Set Logging Level
             self._set_logging_level(f)
 
             ## MODEL
-            f.write(open(self.model.write_model(loc=self.saveplace)).read())
-
+            source = self.model.write_model(loc=self.saveplace, mapped_rv=mapped_rv,
+                                            mapped_joint=parallel)
+            f.write(Path(source).read_text())
             self._write_likelihood(f)
 
-            self._write_prior(f)
+            if parallel:
+                # Importing a likelihood in a spawned process must not build
+                # initial walkers, import priors or touch the HDF writer.
+                driver = io.StringIO()
+                self._write_sampler_driver(driver)
+                f.write('\nif not _likelihood_worker:\n')
+                f.write(textwrap.indent(driver.getvalue(), '    '))
+            else:
+                self._write_sampler_driver(f)
 
-            self._set_multiprocessing(f)
+    def _write_sampler_driver(self, f):
+        self._write_prior(f)
 
-            self._set_qol_constants(f)
+        self._set_multiprocessing(f)
 
-            self._set_backends(f)
+        self._set_qol_constants(f)
 
-            self._set_pos0(f)
+        self._set_backends(f)
 
-            getattr(self, f'_set_sampler_{self.engine__.__name__}')(f)
+        self._set_pos0(f)
 
-            self._set_run(f)
+        getattr(self, f'_set_sampler_{self.engine__.__name__}')(f)
 
-            self._save_backend(f)
-            #self._save_pkl(f)
+        self._set_run(f)
 
-            f.write(open(get_support('run_main.scr')).read())
+        self._save_backend(f)
+        #self._save_pkl(f)
+
+        f.write(open(get_support('run_main.scr')).read())
 
 
     def _write_prior(self, f):
         getattr(self, f'_write_prior_{self.engine__.__name__}')(f)
-        if getattr(self, 'engine_config', {}).get('vectorised', False):
+        if getattr(self, 'engine_config', {}).get('vectorise', False):
             from .support.vectorised.generation import write_prior
             write_prior(self, f)
 
@@ -400,7 +431,7 @@ def my_prior(theta):
 
     def _write_likelihood(self, f):
         self._write_scalar_likelihood(f)
-        if getattr(self, 'engine_config', {}).get('vectorised', False):
+        if getattr(self, 'engine_config', {}).get('vectorise', False):
             from .support.vectorised.generation import write_likelihood
             write_likelihood(self, f)
 
@@ -513,7 +544,7 @@ kernel += cterms.SHOTerm(S0=1, rho=2., tau=8.)
 ''')           
 
 
-    def _set_dependencies_constants(self, f): 
+    def _set_dependencies_constants(self, f, parallel=False):
         # clean dependencies
         self.general_dependencies = np.unique(self.general_dependencies).tolist()
         self.model_dependencies = self.model.get_dependencies().tolist()
@@ -541,6 +572,8 @@ kernel += cterms.SHOTerm(S0=1, rho=2., tau=8.)
         ## DEPENDENCIES
         self.all_dependencies = self.general_dependencies + self.model_dependencies
         for d in self.all_dependencies:
+            if parallel and d in ('import emcee', 'import reddemcee', 'from scipy.stats import beta as betapdf'):
+                d = 'if not _likelihood_worker: ' + d
             f.write(f'''
 {d}''')
         
@@ -592,8 +625,8 @@ logging.getLogger('reddemcee').setLevel('{self.run_config['logger_level']}')
 
 
     def _set_multiprocessing(self, f):
-        if self.engine_config.get('vectorised', False):
-            # reddemcee bypasses pools when evaluating batches.
+        if self.engine_config.get('vectorise', False):
+            # Vectorised workers are managed by reddemcee, not the scalar pool.
             f.write('\nmypool = None\n')
             return
         # TODO test different mp schemes
@@ -647,7 +680,7 @@ ndim = {self.model.ndim__}
 
     def _set_backends(self, f):
         if self.backend_bool is None:
-            self.backend_bool = False
+            self.backend_bool = True
         if self.backend_name is None:
             self.backend_name = f'{self.starname}_{self.saveplace_run}'
 
@@ -656,7 +689,14 @@ ndim = {self.model.ndim__}
                 f.write(f'''
 from reddemcee.hdf import PTHDFBackend
 
-my_backend = PTHDFBackend({str(self._backend_path('.h5'))!r})
+from multiprocessing import current_process, parent_process
+
+# During spawn the likelihood module is imported while unpickling the
+# worker, before parent_process() is set. Never open the writer there.
+my_backend = None
+_in_worker = getattr(current_process(), '_inheriting', False) or parent_process() is not None
+if __name__ == '__main__' or (__name__ != '__mp_main__' and not _in_worker):
+    my_backend = PTHDFBackend({str(self._backend_path('.h5'))!r})
 if __name__ == '__main__':
     # Importing this script after sampling must preserve its stored chains.
     my_backend.reset(ntemps, nwalkers, ndim,
@@ -670,6 +710,13 @@ my_backend = None
 
 
     def _set_sampler_reddemcee(self, f):
+        options = self._reddemcee_sampler_options()
+        move_arg = ''
+        if 'moves' in options:
+            # Rebuild fresh moves in the subprocess, not their object reprs.
+            options.pop('moves')
+            f.write('from astroemperor.configuration import reddemcee_moves\n')
+            move_arg = f"moves=reddemcee_moves({self.engine_config['moves']!r}), "
         f.write(f'''
 sampler = reddemcee.PTSampler(nwalkers,
                              ndim,
@@ -679,7 +726,7 @@ sampler = reddemcee.PTSampler(nwalkers,
                              pool=mypool,
                              backend=my_backend,
                              betas=betas,
-                             **{self._reddemcee_sampler_options()!r}
+                             {move_arg}**{options!r}
                              )
 
 ''')
@@ -688,7 +735,13 @@ sampler = reddemcee.PTSampler(nwalkers,
     def _reddemcee_sampler_options(self):
         options = {key: self.engine_config[key] for key in (
             'tsw_history', 'smd_history', 'adapt_tau', 'adapt_nu', 'adapt_mode')}
-        options['vectorize'] = self.engine_config['vectorised']
+        if self.engine_config.get('moves') is not None:
+            from .configuration import reddemcee_moves
+            options['moves'] = reddemcee_moves(self.engine_config['moves'])
+        options['vectorise'] = self.engine_config['vectorise']
+        options.update({key: self.engine_config.get(key, default) for key, default in (
+            ('batch_temperatures', False), ('jit', False), ('seed', None),
+            ('vectorise_workers', 1))})
         return options
 
     def _set_sampler_D_(self, f):
@@ -718,6 +771,9 @@ sampler = dynesty.DynamicNestedSampler(my_likelihood,
             return
         self.debug.debug_script(f, f'print("{self.temp_script}   : set_init()  pos0 | time.time()-debug_timer")')
 
+        seed = self.engine_config.get('seed')
+        initial_random = 'np.random' if seed is None else f'np.random.default_rng({seed!r})'
+        f.write(f'\n_initial_random = {initial_random}\n')
         f.write('''
 def set_init():
     pos = np.zeros((ntemps, nwalkers, ndim))
@@ -737,9 +793,9 @@ def set_init():
                 f.write(f'''
         m = ({a} + {b}) / 2
         r = ({a} - {b}) / 2 * {r}
-        dist = np.sort(np.random.uniform(0, 1, nwalkers))
+        dist = np.sort(_initial_random.uniform(0, 1, nwalkers))
         pos[t][:, j] = r * (2 * dist - 1) + m
-        np.random.shuffle(pos[t, :, j])
+        _initial_random.shuffle(pos[t, :, j])
         j += 1
 
 ''')
@@ -753,7 +809,7 @@ def set_init():
         ##############
         # TEST P0
 
-        if self.engine_config.get('vectorised', False):
+        if self.engine_config.get('vectorise', False):
             f.write('''
 def test_init(max_repeats=100):
     p0 = set_init()
@@ -838,9 +894,9 @@ adaptation_nsweeps = {self.reddemcee_discard}
 
 
     def _save_backend(self, f):
-        if self.backend_bool is False:
-            if self.engine__.__name__ == 'reddemcee':
-                f.write(f'''
+        # Dynesty always needs a results pickle; only reddemcee streams to disk.
+        if self.engine__.__name__ == 'reddemcee' and not self.backend_bool:
+            f.write(f'''
     from reddemcee.hdf import PTHDFBackend
 
     saver = PTHDFBackend({str(self._backend_path('.h5'))!r})
@@ -850,9 +906,12 @@ adaptation_nsweeps = {self.reddemcee_discard}
 
     ntot = sampler.backend.iteration
     saver.grow(ntot)
+    saver.random_state = sampler.backend.random_state
     with saver.open("a") as f:
         g = f[saver.name]
         g.attrs["iteration"] = ntot
+        g.attrs["seeded"] = getattr(sampler.backend, "seeded", False)
+        g["ts_accepted"][:] = sampler.backend.ts_accepted
 
 
         if sampler.backend.tsw_history_bool:
@@ -880,8 +939,8 @@ adaptation_nsweeps = {self.reddemcee_discard}
 ''')
 
 
-            if self.engine__.__name__ == 'dynesty':
-                f.write(f'''
+        elif self.engine__.__name__ == 'dynesty':
+            f.write(f'''
     with open({str(self._backend_path('.pkl'))!r},'wb') as md_save:
         pickle.dump(sampler.results, md_save)
 ''')
@@ -983,7 +1042,8 @@ class emp_painter(object):
                                 'nice_name':'Plotting Posterior Scatter Plot',                         
                                 }
         
-        self.plot_histograms = {'axis_fs':18,
+        self.plot_histograms = {'plot':False,
+                                'axis_fs':18,
                                 'title_fs':24,
                                 'temps':None,
                                 'name':'plot_histograms',
@@ -1118,10 +1178,16 @@ class emp_painter(object):
             setup = self.engine_config['setup']
 
             plot_betas_betas_last = self.sampler.betas
-            plot_betas_betas_disc = self.sampler.get_betas(discard=self.reddemcee_discard)
-            plot_betas_betas_full = self.sampler.get_betas()
-            plot_betas_tsw_full = self.sampler.get_tsw()
-            plot_betas_smd_full = self.sampler.get_smd()
+            rates = self._plot_is_enabled(self.plot_rates)
+            ladder = self._plot_is_enabled(self.plot_betas)
+            plot_betas_betas_full = self.sampler.get_betas() if rates else None
+            plot_betas_tsw_full = self.sampler.get_tsw() if rates else None
+            plot_betas_smd_full = self.sampler.get_smd() if rates else None
+            plot_betas_betas_disc = None
+            if ladder:
+                # Both figures share the same history, with different burn-in.
+                plot_betas_betas_disc = (plot_betas_betas_full[:, self.reddemcee_discard:]
+                                         if rates else self.sampler.get_betas(discard=self.reddemcee_discard))
 
             plot_trace_backend = self.sampler.backend[0]
 
@@ -1159,7 +1225,8 @@ class emp_painter(object):
             'plot_gdr4': {'model_': self.model,
                           'input_theta': np.asarray(self.fit_max)},
             'plot_betas':{'betas':plot_betas_betas_disc,
-                          'logls':np.array([np.mean(self.likes[t]) for t in range(setup[0])]),
+                          'logls':(np.array([np.mean(row) for row in self.likes])
+                                   if plot_betas_betas_disc is not None else None),
                           'Z':self.evidence,
                           #'options':self.plot_betas,
                           'setup':setup,
@@ -1437,18 +1504,19 @@ class emp_stats(object):
 
 class model_manager(object):
     def add_keplerian(self):  # sourcery skip: remove-pass-body
-        if self._joint_settings and (self.keplerian_parameterisation != 0 or self.use_c):
-            raise ValueError('Joint Gaia DR4 modelling requires Keplerian parameterisation 0 and use_c=False')
+        code = planet_parameterisation(self.keplerian_parameterisation, self.kplanets__ + 1)
+        if self._joint_settings and self.use_c:
+            raise ValueError('Joint Gaia DR4 modelling requires use_c=False')
         self.kplanets__ += 1
         if self.switch_inclination:
-            kb = AstrometryKeplerianBlock(self.keplerian_parameterisation,
+            kb = AstrometryKeplerianBlock(code,
                                           self.kplanets__,
                                           self.use_c)
             if self._joint_settings:
                 kb.math_display_ = r'K ⋅ [cos(ν + ω) + e ⋅ cos(ω)] with a shared primary reflex orbit'
 
         else:
-            kb = KeplerianBlock(self.keplerian_parameterisation,
+            kb = KeplerianBlock(code,
                                 self.kplanets__,
                                 self.use_c)
 
@@ -1613,14 +1681,43 @@ class emp_counsil(object):
 
     def _postprocess_setup_reddemcee(self):
         from emcee.autocorr import AutocorrError
+        from reddemcee import PTSampler
 
-        # TODO test autocorr without hdf backend
+        from reddemcee.hdf import PTHDFBackend
+        # CLOAK can remove its files during postprocess and must keep the
+        # returned samples usable. Custom adapters retain their own API.
+        backend = getattr(self.sampler, 'backend', None)
+        if (isinstance(self.sampler, PTSampler) and isinstance(backend, PTHDFBackend)
+                and getattr(self, 'run_config', {}).get('stream_postprocess', True)
+                and not getattr(self, '_cloak_managed_run', False)):
+            options = dict(discard=self.reddemcee_discard, thin=self.reddemcee_thin)
+            self.autocorr_time = []
+            for t, part in enumerate(backend):
+                chain = part.get_chain(**options)
+                self.autocorr_time.append(ensemble_autocorr_time(chain, self.reddemcee_thin))
+                if t == 0:
+                    self._cold_chain = chain.reshape(-1, chain.shape[-1])
+                del chain
+            self.autocorr_time_warn = False
+            return
+
+        if isinstance(self.sampler, PTSampler):
+            # Retain the walker axis for diagnostics before flattening the same
+            # data for reporting. Do this before any posterior-based filtering.
+            chain = self.sampler.get_chain(discard=self.reddemcee_discard,
+                                           thin=self.reddemcee_thin)
+            self.autocorr_time = [ensemble_autocorr_time(t, self.reddemcee_thin)
+                                  for t in chain]
+            self.autocorr_time_warn = False
+            self._retained_chain = chain.reshape(len(chain), -1, chain.shape[-1])
+            return
+
+        # Keep the diagnostic contract of custom sampler adapters.
         try:
             self.autocorr_time = self.sampler.get_autocorr_time(discard=self.reddemcee_discard,
                                                                 thin=self.reddemcee_thin,
                                                                 quiet=True,)
             self.autocorr_time_warn = False
-            print('Autocorrelation tolerance=50 fails. Setting to 0.')
         except AutocorrError:
             self.autocorr_time_warn = True
             self.autocorr_time = self.sampler.get_autocorr_time(discard=self.reddemcee_discard,
@@ -1644,7 +1741,24 @@ class emp_counsil(object):
                                'thin':self.reddemcee_thin,
                                'flat':True}
 
-        raw_chain0 = self.sampler.get_chain(**self.reddemcee_dict)
+        cold = vars(self).pop('_cold_chain', None)
+        if cold is not None:
+            from .posterior_samples import read_temperatures
+            self.chain, self.likes, self.posts = read_temperatures(
+                self.sampler.backend, cold, self.reddemcee_dict, self.cherry)
+        else:
+            self._eager_reddemcee_samples(ntemps)
+
+        if self.switch_evidence:
+            self.evidence = self._estimate_evidence()
+
+        self.best_loc_post = np.argmax(self.posts[0])
+        self.best_loc_like = np.argmax(self.likes[0])
+
+    def _eager_reddemcee_samples(self, ntemps):
+        raw_chain0 = vars(self).pop('_retained_chain', None)
+        if raw_chain0 is None:
+            raw_chain0 = self.sampler.get_chain(**self.reddemcee_dict)
         raw_likes0 = self.sampler.get_log_like(**self.reddemcee_dict)
         raw_posts0 = self.sampler.get_log_prob(**self.reddemcee_dict)
 
@@ -1657,7 +1771,7 @@ class emp_counsil(object):
                 if self.cherry['median']:
                     mask = raw_posts0[t] > np.median(raw_posts0[t])
                 elif self.cherry['diff']:
-                    mask = max(raw_posts0[t]) - raw_posts0[t] <= self.cherry['diff']
+                    mask = np.max(raw_posts0[t]) - raw_posts0[t] <= self.cherry['diff']
 
                 self.chain[t] = raw_chain0[t][mask]
                 self.likes[t] = raw_likes0[t][mask]
@@ -1667,12 +1781,6 @@ class emp_counsil(object):
             self.chain = raw_chain0
             self.likes = raw_likes0
             self.posts = raw_posts0
-
-        if self.switch_evidence:
-            self.evidence = self._estimate_evidence()
-
-        self.best_loc_post = np.argmax(self.posts[0])
-        self.best_loc_like = np.argmax(self.likes[0])
 
     def _estimate_evidence(self):
         attempts = (
@@ -1731,20 +1839,18 @@ class emp_counsil(object):
 
         self.sigmas = np.std(self.chain[0], axis=0)
 
-        self.fit_max = self.chain[0][self.best_loc_post]
+        self.fit_max = self.chain[0][self.best_loc_post].copy()
         self.fit_mean = np.mean(self.chain[0], axis=0)
-        self.fit_median = np.median(self.chain[0], axis=0)
-
-
         if intervals is None:
-            intervals = [hdi_of_chain(self.chain[0], mass).T
-                         for mass in CONFIDENCE_MASSES]
+            self.fit_median, intervals = median_and_intervals(self.chain[0], CONFIDENCE_MASSES)
+        else:
+            self.fit_median = np.median(self.chain[0], axis=0)
         for level, (low, high) in enumerate(intervals, 1):
             setattr(self, f'fit_low{level}', low)
             setattr(self, f'fit_high{level}', high)
 
 
-        self.fit_maxlike = self.chain[0][self.best_loc_like]
+        self.fit_maxlike = self.chain[0][self.best_loc_like].copy()
 
         if self.use_fit == 'max_post':
             self.ajuste = self.fit_max
@@ -1832,11 +1938,14 @@ class emp_counsil(object):
         ch0 = self.chain[0]
         n_samp = len(ch0)
         ch0_T = ch0.T  # shape: (n_params, n_samp)
+        # Keep mass uncertainty independent of walker initialization and proposals.
+        seed = self.engine_config.get('seed')
+        mass_rng = np.random if seed is None else np.random.default_rng([seed, 1])
         stellar_mass_samples = self.starmass
         if self._joint_settings and self.starmass and self.starmass_err:
             logarithmic_sigma = np.sqrt(np.log1p((self.starmass_err / self.starmass) ** 2))
             logarithmic_mean = np.log(self.starmass) - 0.5 * logarithmic_sigma ** 2
-            stellar_mass_samples = np.random.lognormal(logarithmic_mean, logarithmic_sigma, n_samp)
+            stellar_mass_samples = mass_rng.lognormal(logarithmic_mean, logarithmic_sigma, n_samp)
 
         def _param_vector_for_block(block):
             """Return the per-block sampled/fixed parameters in the legacy index layout."""
@@ -1885,7 +1994,7 @@ class emp_counsil(object):
             # Handle parameterisation
             par = b.parameterisation
 
-            if par == 0:
+            if par in (0, 5):
                 # Direct: (P, K, phase, e, ω [, i, Ω])
                 if b.astrometry_bool:
                     per0, A0, _, ecc0, _, _, _ = b.get_attr("value")
@@ -1968,13 +2077,14 @@ class emp_counsil(object):
                     sma_, mm_ = companion_mass_and_axis(per_, A_, ecc_, inc_, stellar_mass_samples)
                 else:
                     sma0, mm0 = cps(per0, A0, ecc0, self.starmass)
-                    sma_, mm_ = cps(per_, A_, ecc_, self.starmass, self.starmass_err)
+                    sma_, mm_ = cps(per_, A_, ecc_, self.starmass, self.starmass_err, rng=mass_rng)
                     if b.astrometry_bool and inc0 is not None:
                         mm0 = mm0 / np.sin(inc0)
                         mm_ = mm_ / np.sin(inc_)
                 if b.astrometry_bool and inc0 is not None:
-                    newname = b.additional_parameters[1].name.replace('Minimum ', '')
-                    b.additional_parameters[1].name = newname
+                    for parameter in b.additional_parameters:
+                        if parameter.name.startswith('Minimum Mass '):
+                            parameter.name = parameter.name.replace('Minimum ', '', 1)
 
                 # Store summaries (now consistent with names)
                 self.sma.append(sma0)
@@ -2025,14 +2135,14 @@ class emp_counsil(object):
 
 
     def _update_p_extra(self, p, ch):
+        medians, intervals = median_and_intervals(ch[:, None], CONFIDENCE_MASSES)
         summary = {
             'value_max': ch[self.best_loc_post],
             'value_mean': np.mean(ch),
-            'value_median': np.median(ch),
+            'value_median': medians[0],
             'value_max_lk': ch[self.best_loc_like],
         }
-        for level, mass in enumerate(CONFIDENCE_MASSES, 1):
-            low, high = hdi_of_samples(ch, mass)
+        for level, (low, high) in enumerate(intervals[:, :, 0], 1):
             summary[f'value_low{level}'] = low
             summary[f'value_high{level}'] = high
         assign_parameter_summary(p, ch[self.best_loc_post], np.std(ch), summary)
@@ -2059,6 +2169,11 @@ class emp_counsil(object):
 
     def _set_gaussian_mixtures(self, cold_chain, extra_chains):
         time_gm_init = time.time()
+        seed = self.engine_config.get('seed')
+        # sklearn accepts RandomState, not Generator. Share this private stream
+        # across fits without changing NumPy's global state.
+        random_state = None if seed is None else np.random.RandomState([seed, 2])
+        estimator = GM_Estimator(random_state=random_state)
         self.logger('Calculating Gaussian Mixtures', center=True, c='green', save=False)
 
         pbartot = np.sum([b.ndim_ + len(b.additional_parameters) for b in self.model])
@@ -2066,19 +2181,18 @@ class emp_counsil(object):
         
         for b in self.blocks__:
             for p in b[b.C_]:
-                p.GM_parameter = GM_Estimator().estimate(cold_chain[:, p.cpointer],
-                                                            p.name, p.unit)
+                p.GM_parameter = estimator.estimate(cold_chain[:, p.cpointer], p.name, p.unit)
                 pbar.update(1)
             for p in b[b.A_]:
                 p.GM_parameter = p.value
                 
         # ADDITIONAL PARAMETERS
+        jj = 0
         for b in self.model:
-            jj = 0
             for p in b.additional_parameters:
                 if p.has_posterior:
                     ch = extra_chains[jj]
-                    p.GM_parameter = GM_Estimator().estimate(ch, p.display_name, p.unit)
+                    p.GM_parameter = estimator.estimate(ch, p.display_name, p.unit)
                     jj += 1
                     pbar.update(1)
 
@@ -2156,7 +2270,8 @@ class emp_counsil(object):
         if self.engine__.__name__ == 'reddemcee':
             setup_info = 'Temps, Walkers, Sweeps, Steps  : '
             setup_info2 = str(self.engine_config['setup'])
-            size_info = [len(self.chain[t]) for t in range(len(self.chain))]
+            size_info = ([self.chain.sample_count(t) for t in range(len(self.chain))]
+                         if hasattr(self.chain, 'sample_count') else [len(c) for c in self.chain])
         elif self.engine__.__name__ == 'dynesty':
             setup_info = 'Live Points                       : '
             setup_info2 = list(self.sampler['batch_nlive'])
@@ -2375,11 +2490,13 @@ class Simulation(emp_retainer, model_manager,
         or ``AM/astrometry.json`` and prepared-object overrides in
         ``joint_astrometry_inputs``. Missing files identify the selected mode.
         With vectorised reddemcee, ``astrometry_backend='numba'`` enables the
-        optional compiled GDR4_ONLY likelihood for diagonal measurement noise
-        without calibration terms. Other cases retain NumPy. Install the
+        compiled Gaia and Hipparcos trajectories in all three GDR4 modes.
+        The Hipparcos catalogue uses its full five-parameter covariance.
+        Dense or calibrated epoch terms use NumPy per mission. Install the
         ``numba`` extra to enable it; NumPy remains the default backend.
-        Set ``gdr4_transit_binning=True`` before loading for approximate,
-        baseline-covariance-weighted transit means on a derived epoch object.
+        GDR4 uses approximate, baseline-covariance-weighted transit means
+        by default. Set ``gdr4_transit_binning=False`` before loading to fit
+        individual CCDs instead (also required for transit acceleration).
         The original GDR4 input is unchanged. CCD jitter and calibration are
         propagated through the binning transform; within-transit scatter is
         discarded. This takes precedence over transit orbital acceleration.
@@ -2632,7 +2749,11 @@ class Simulation(emp_retainer, model_manager,
 
 
         self.engine_config = {'setup':np.array([5, 100, 500, 2]),
-                              'vectorised':False,
+                              'vectorise':True,
+                              'vectorise_workers':1,
+                              'batch_temperatures':True,
+                              'jit':False,
+                              'seed':None,
                               'gp_chunk_size':1024,
                               'gp_solver':'celerite',
                               'ntemps':5,
@@ -3039,15 +3160,17 @@ class Simulation(emp_retainer, model_manager,
 
 
     def _delete_backends(self):
-        if not self.save_backends:
-            if self.engine__.__name__ == 'reddemcee':
-                ext = 'h5'
-            elif self.engine__.__name__ == 'dynesty':
-                ext = 'pkl'
-            else:
-                print(f'BACKENDS NOT DELETED FOR ENGINE {self.engine__.__name__}')
+        """Remove only the current model's backend files after postprocessing."""
+        if self.save_backends:
+            return
+        from .cloak.run_cleanup import _backend_files, _directory
 
-            os.system(f'rm {self.saveplace}/restore/backends/*.{ext}')
+        restore = Path(self.saveplace) / 'restore'
+        _directory(restore)
+        _directory(restore / 'backends')
+        paths, _ = _backend_files(self, restore / 'backends')
+        for path in paths:
+            path.unlink(missing_ok=True)
 
 
     def _clear_samples(self):

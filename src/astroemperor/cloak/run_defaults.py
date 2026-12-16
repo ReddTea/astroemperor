@@ -32,6 +32,14 @@ def rv_kmax(rv):
 
 def run_configuration(configuration=None):
     """Return independent copies of the default run profile and any overrides."""
+    configuration = deepcopy(configuration or {})
+    if configuration.get('engine', 'reddemcee') == 'reddemcee':
+        engine = configuration.get('engine_config', {})
+        # Normalize saved overrides before merging, including explicit False.
+        # An explicitly supplied canonical key takes precedence.
+        for legacy_key in ('vectorised', 'vectorize'):
+            if legacy_key in engine:
+                engine.setdefault('vectorise', engine.pop(legacy_key))
     betas = np.geomspace(1.0, 0.001, 12).tolist()
     betas[-1] = 0.0
     defaults = {
@@ -45,7 +53,7 @@ def run_configuration(configuration=None):
                 'prior': 'Uniform', 'limits': [0.0, 5.0]},
             'fit_error_scale': False, 'error_scale': 1.0}},
         'engine_config': {
-            'setup': [12, 256, 40_000, 1], 'ntemps': 12, 'vectorised': True,
+            'setup': [12, 256, 40_000, 1], 'ntemps': 12, 'vectorise': True,
             'tsw_history': True, 'smd_history': True, 'adapt_tau': 100,
             'adapt_nu': 1.0, 'adapt_mode': 'SAR', 'betas': betas},
         'run_config': {'burnin': 0.5},
@@ -71,6 +79,9 @@ def run_configuration(configuration=None):
         result['run_config'] = deepcopy((configuration or {}).get('run_config', {}))
     else:
         engine = result['engine_config']
+        # Older scalar profiles predate the batched Simulation default.
+        if not engine['vectorise']:
+            engine.setdefault('batch_temperatures', False)
         ntemps = int(engine['setup'][0])
         engine['ntemps'] = ntemps
         if 'betas' not in (configuration or {}).get('engine_config', {}) and ntemps != 12:

@@ -91,10 +91,7 @@ def space_motion_vectorised(states):
     return radial[:, None] + elapsed[:, :, None] * velocity[:, None], velocity
 
 def joint_rv_barycentric_vectorised(theta):
-    states = loglike_AM_vectorised.states(theta)
-    position, velocity = space_motion_vectorised(states)
-    radial_velocity = np.sum(position * velocity[:, None], axis=2) / np.linalg.norm(position, axis=2)
-    return 1000 * (radial_velocity * MAS_PER_RAD / states[:, 2, None] * AUYR_KMS - states[:, 5, None])
+    return _perspective_rv(loglike_AM_vectorised.states(theta))
 ''')
         elif getattr(simulation.model, 'switch_AM', False) and not simulation._joint_settings:
             stream.write('from astroemperor.support.vectorised.astrometry import AstrometryModel\n'
@@ -146,7 +143,8 @@ def joint_rv_barycentric_vectorised(theta):
     astrometry = 'loglike_AM_vectorised' if simulation.switch_AM else 'None'
     joint = bool(simulation._joint_settings and getattr(simulation.model, 'joint_astrometry', None))
     from .rv_generation import write_rv_model
-    write_rv_model(stream, blocks, activity, joint=joint)
+    write_rv_model(stream, blocks, activity, joint=joint,
+                   transform_orbits=bool(getattr(simulation.model, 'orbit_transforms', ())))
     if gp_block is not None:
         chunk_size = simulation.engine_config.get('gp_chunk_size', 1024)
         solver = simulation.engine_config.get('gp_solver', 'celerite')

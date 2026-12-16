@@ -8,7 +8,7 @@ import kepler
 import numpy as np
 
 from ...astrometry.astrometry_geometry import tangent_plane
-from ...param_repo import ParameterLayout
+from ...param_repo import ParameterLayout, physical_orbit_parameters
 from ...globals import (
     DAYS_PER_YEAR, LEGACY_AUYR_KMS, LEGACY_MAS_PER_RAD, LEGACY_PC_TO_AU,
     LOG_2PI, MAS_PER_DEG_LONG as MAS_PER_DEG, PC_PER_KPC,
@@ -59,6 +59,7 @@ class AstrometryModel:
         self.parameter_layout = ParameterLayout(self.fixed)
         self.offset_slice = runtime['AM_OFFSET_SLICE']
         self.orbit_slices = runtime['AM_KEPLER_SLICES']
+        self.orbit_transforms = runtime.get('AM_ORBIT_TRANSFORMS', ())
         self.jitter_indices = runtime['AM_JITTER_INDICES']
         self.scalar_indices = runtime.get('AM_SCALAR_INDICES', self.jitter_indices)
         self.reference = runtime['AM_catalogs_obs_ref']
@@ -148,6 +149,7 @@ class AstrometryModel:
 
     def components(self, theta):
         theta = expand(theta, self.parameter_layout)
+        theta = physical_orbit_parameters(theta, self.orbit_transforms)
         state = self.state(theta)
         valid = np.isfinite(state).all(axis=1) & (state[:, 2] > 0)
         for indices in self.orbit_slices:

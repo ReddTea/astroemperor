@@ -52,7 +52,19 @@ def _block_attributes(attributes):
             **attributes}
 
 
+def planet_parameterisation(setting, number):
+    """Resolve a common code or the code for this one-based planet number."""
+    if isinstance(setting, (list, tuple, np.ndarray)):
+        if np.ndim(setting) != 1 or not 1 <= number <= len(setting):
+            raise ValueError(f'Expected one keplerian_parameterisation entry per planet; missing planet {number}')
+        setting = setting[number - 1]
+    if isinstance(setting, (bool, np.bool_)) or not isinstance(setting, (int, np.integer)) or not 0 <= setting <= 7:
+        raise ValueError(f'Invalid Keplerian parameterisation for planet {number}: expected an integer from 0 to 7')
+    return int(setting)
+
+
 def KeplerianBlock(parameterisation, number, use_c):
+    parameterisation = planet_parameterisation(parameterisation, number)
     params_param = [['dPeriod', 'dAmplitude', 'dPhase', 'dEccentricity', 'dLongitude'],
                     ['dPeriod', 'dAmplitude', 'dPhase', 'dEcc_sin', 'dEcc_cos'],
                     ['dlPeriod', 'dAmp_sin', 'dAmp_cos', 'dEcc_sin', 'dEcc_cos'],
@@ -90,14 +102,10 @@ def KeplerianBlock(parameterisation, number, use_c):
     block_attributes = {**Empty_Block, **Kep_Block}
 
     if use_c:
-        calc_rv_sup = {0:0,
-                       1:0,
-                       2:0,
-                       3:1,
-                       4:1}
-
-        block_attributes['model_script'] = f'clib/ckep0{parameterisation}.model'
-        block_attributes['dependencies'] = [f'from fast_kepler import calc_rv{calc_rv_sup[parameterisation]}']
+        kernel = 1 if parameterisation in (3, 4) else 0
+        template = 0 if parameterisation == 5 else parameterisation
+        block_attributes['model_script'] = f'clib/ckep0{template}.model'
+        block_attributes['dependencies'] = [f'from fast_kepler import calc_rv{kernel}']
 
     return Parameter_Block(my_params, block_attributes)
 
@@ -618,13 +626,6 @@ class SmartSetter(object):
             priors = [self.uni, self.uni, self.uni, self.norm, self.uni]
             prargs = [None, None, None, ecc_prargs, None]
 
-            if b.astrometry_bool:
-                lims.extend([[0, np.pi], self.angular_limiter])  # Ome
-                priors.extend(['Isotropic', self.uni])
-                prargs.extend([None, None])
-                #if b.number_==2:
-                #    self.true_incs_add_additional(b)
-
         if b.parameterisation == 1:
             lims = [[period_min, per_limiter],
                     [amplitude_min, amp_limiter],
@@ -646,6 +647,12 @@ class SmartSetter(object):
             
             priors = [self.uni, self.uni, self.uni, self.uni, self.uni]
             prargs = [None, None, None, None, None]
+            # Match the order of the physical posterior chains in _set_additional_parameters.
+            self.per_add_additional(b, per_limiter=per_limiter)
+            self._add_derived_parameter(b, 'dAmplitude', has_prior=False,
+                                        has_posterior=True, limits=[0, amp_limiter])
+            self._add_derived_parameter(b, 'dPhase', has_prior=False,
+                                        has_posterior=True, limits=self.angular_limiter)
             self.ecc_w_add_additional(b)
 
         if b.parameterisation == 3:
@@ -693,6 +700,11 @@ class SmartSetter(object):
             self.per_add_additional(b, per_limiter=per_limiter)
             self.ecc_w_add_additional(b, prargs=ecc_prargs)
 
+
+        if b.astrometry_bool:
+            lims.extend([[0, np.pi], self.angular_limiter])
+            priors.extend(['Isotropic', self.uni])
+            prargs.extend([None, None])
 
         if kwargs['starmass']:
             # TODO

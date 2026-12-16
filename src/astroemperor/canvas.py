@@ -713,7 +713,7 @@ def plot_KeplerianModel(model_=None, options={}):
     counter = 1
     for b in blocks_keps:
         per = b[0].value
-        if b.parameterisation==2 or b.parameterisation==6:
+        if b.parameterisation in (2, 6, 7):
             per = np.exp(b[0].value)
 
         data_folded = fold_dataframe(deepcopy(data_og), per=per)
@@ -1148,27 +1148,20 @@ def super_plots(chains=[], posts=[], options={}, my_model=None, ncores=None):
             Path(saveplace, 'plots', 'posteriors', modes_names[mode],
                  f'{t}_temp').mkdir(parents=True, exist_ok=True)
 
-    plot_pt_list = []
-    plot_list = []
+    # Finish one temperature before fetching the next HDF-backed row.
+    i = 0
     for ti in temps:
+        points = [chains[ti], posts[ti]]
+        tasks = []
         for b in my_model:
             if b.ndim_ > 0:
-                plot_pt_list.append([chains[ti], posts[ti]])
-                plot_list.append([b, ti])
-
-    num_plots = len(plot_list)
-
-
-    tasks = []
-    for i in range(num_plots):
-        tasks.append([plot_pt_list[i],
-                      plot_list[i],
-                      i,
-                      options])
-        if len(tasks) == ncores:
-            _run_plot_batch(tasks, ncores)
-            tasks = []
-    _run_plot_batch(tasks, ncores)
+                tasks.append([points, [b, ti], i, options])
+                i += 1
+                if len(tasks) == ncores:
+                    _run_plot_batch(tasks, ncores)
+                    tasks = []
+        _run_plot_batch(tasks, ncores)
+        del points, tasks
     return
 
 
@@ -1199,10 +1192,9 @@ def plot_histograms(chains=[], posts=[], options={}, my_model=None, ncores=None)
     pbartot = np.sum([1 if b.ndim_ > 0 else 0 for b in my_model]) * len(temps)
     pbar = tqdm(total=pbartot)
     for ti in temps:
+        ch0, pt = chains[ti], posts[ti]
         for b in my_model:
             if b.ndim_ > 0:
-                ch0 = chains[ti]
-                pt = posts[ti]
 
                 fig, axes = pl.subplots(b.ndim_,
                                     figsize=(figsize_xaxis,

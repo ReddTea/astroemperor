@@ -1,0 +1,4 @@
+    log_period, A, phase, S, C = theta[{}]
+    ecc = S ** 2 + C ** 2
+    w = 0. if ecc < 1e-6 else np.arctan2(S, C) % (2 * np.pi)
+    model0 += calc_rv0(X_, np.exp(log_period), A, phase, ecc, w)

@@ -11,9 +11,7 @@
         if S < 0:
             w = 2 * np.pi - np.arccos(C / (ecc ** 0.5))
 
-    phase = np.arccos(Ac / (A ** 0.5))
-    if As < 0:
-        phase = 2 * np.pi - np.arccos(Ac / (A ** 0.5))
+    phase = np.arctan2(As, Ac) % (2 * np.pi)
 
     freq = 2. * np.pi / per
     M = freq * X_ + phase

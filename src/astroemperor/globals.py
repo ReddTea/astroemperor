@@ -13,8 +13,9 @@ def terminal_width(default=80):
         return os.get_terminal_size().columns
     except OSError:
         try:
-            import pandas as pd
-            return pd.get_option('display.width')
+            if 'pandas' not in sys.modules:
+                return default
+            return sys.modules['pandas'].get_option('display.width')
         except (ImportError, KeyError, ValueError):
             return default
 

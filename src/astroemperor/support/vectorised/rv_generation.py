@@ -13,8 +13,7 @@ def {name}(parameters):
     if parameterisation == 2:
         stream.write('''    amp_sin, amp_cos = amplitude, phase
     amplitude = amp_sin**2 + amp_cos**2
-    phase = np.arccos(amp_cos / np.sqrt(amplitude))
-    phase = np.where(amp_sin < 0, 2 * np.pi - phase, phase)
+    phase = np.arctan2(amp_sin, amp_cos) % (2 * np.pi)
 ''')
     if parameterisation in (1, 2, 4, 7):
         threshold = 1e-6 if parameterisation in (1, 7) else 1e-5
@@ -42,14 +41,20 @@ def {name}(parameters):
 ''')
 
 
-def write_rv_model(stream, blocks, activity, joint=False):
+def write_rv_model(stream, blocks, activity, joint=False, transform_orbits=False):
     """Bind observations once and select model terms at generation time."""
     stream.write(f'''
 from astroemperor.param_repo import ParameterLayout
 _rv_batch_layout = ParameterLayout(mod_fixed_)
 _rv_batch_variance = YERR_ ** 2
-_rv_batch_flags = my_data['Flag'].values
-_rv_batch_masks = {{flag: _rv_batch_flags == flag for flag in np.unique(_rv_batch_flags)}}
+_rv_batch_flags = _rv_flags if '_rv_flags' in globals() else my_data['Flag'].values
+_rv_columns = {{}}
+for _flag in np.unique(_rv_batch_flags):
+    _columns = np.flatnonzero(_rv_batch_flags == _flag)
+    if _columns.size:
+        # Use a view for grouped observations; allow interleaved instruments too.
+        _rv_columns[_flag] = (slice(_columns[0], _columns[-1] + 1)
+                              if _columns[-1] - _columns[0] + 1 == _columns.size else _columns)
 _rv_batch_activity = np.asarray({activity})
 ''')
     options = sorted({option for kind, _, option in blocks if kind == 'Keplerian'}) if not joint else []
@@ -72,11 +77,14 @@ def RVModel(theta):
         raise ValueError('RVModel expects (npoints, ndim) parameters')
     theta = _rv_batch_layout.expand(theta)
     shape = (len(theta), len(X_))
-    prediction = np.zeros(shape)
     variance = np.broadcast_to(_rv_batch_variance, shape).copy()
 ''')
+    if transform_orbits:
+        stream.write('    theta = physical_orbit_parameters(theta, _rv_orbit_transforms)\n')
     if joint:
-        stream.write('    prediction += joint_rv_barycentric_vectorised(theta)\n')
+        stream.write('    prediction = joint_rv_barycentric_vectorised(theta)\n')
+    else:
+        stream.write('    prediction = np.zeros(shape)\n')
     for number, (kind, indices, option) in enumerate(blocks):
         if kind in ('AstrometryOffset', 'AstrometryJitter', 'JointAstrometry'):
             continue
@@ -91,7 +99,7 @@ def RVModel(theta):
                 target = 'prediction' if kind == 'Offset' else 'variance'
                 if kind == 'Jitter':
                     term += '**2'
-                stream.write(f'    {target} += {term} * _rv_batch_masks.get({instrument + 1}, False)\n')
+                stream.write(f'    {target}[:, _rv_columns.get({instrument + 1}, slice(0, 0))] += {term}\n')
         elif kind == 'Acceleration':
             stream.write('    polynomial = np.zeros(shape)\n')
             for coefficient in range(indices.stop - indices.start):

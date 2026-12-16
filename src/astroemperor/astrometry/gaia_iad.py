@@ -207,7 +207,7 @@ def _prepare_gaia_epoch(raw, path, options, input_format):
     columns = [str(name).strip() for name in raw.columns]
     if len(columns) != len(set(columns)):
         raise ValueError('Gaia CSV has duplicate column names')
-    normalized = raw.copy()
+    normalized = raw.copy(deep=False)
     normalized.columns = columns
     required = set(_REQUIRED)
     for enabled, name in ((settings['used_by_agis_only'], 'used_by_agis_al'),
@@ -233,9 +233,12 @@ def _prepare_gaia_epoch(raw, path, options, input_format):
     selected_rows = [i for i, value in enumerate(source_ids) if value == source_id]
     tangent = None
     flattened = []
-    for row_index in selected_rows:
-        parsed = {column: _parse_cell(normalized.iloc[row_index][column], column, row_index)
-                  for column in columns}
+    # Extract each transit once instead of constructing a pandas Series per
+    # cell. Tuples keep exact IDs and raw array strings in their native types.
+    selected = normalized if len(selected_rows) == len(normalized) else normalized.iloc[selected_rows]
+    for row_index, row in zip(selected_rows, selected.itertuples(index=False, name=None)):
+        parsed = {column: _parse_cell(value, column, row_index)
+                  for column, value in zip(columns, row)}
         parsed['source_id'] = source_id
         parsed['transit_id'] = _identifier(parsed['transit_id'], 'transit_id')
         if 'solution_id' in parsed:

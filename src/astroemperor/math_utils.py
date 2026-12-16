@@ -21,15 +21,15 @@ def delinearize(x, y):
 def adelinearize(s, c):
     # x sine, y cosine
     A = s**2 + c**2
-    B = np.zeros_like(A) if A.all() == 0 else np.arccos(c / (A ** 0.5))
-    B[s<0] = 2 * np.pi - B[s<0]
+    # A circular sample must not zero all the other posterior longitudes.
+    B = np.where(A == 0, 0., np.arctan2(s, c) % (2 * np.pi))
 
     #where is slower
     #B = np.where(x>0, np.arccos(y / (A ** 0.5)), 2 * np.pi - np.arccos(y[x<0] / (A[x<0] ** 0.5)))
     return np.array([A, B])
 
 
-def cps(pers, amps, eccs, starmass, dM=None):
+def cps(pers, amps, eccs, starmass, dM=None, *, rng=None):
     #sma, minmass = np.zeros(kplanets), np.zeros(kplanets)
     Kconst = 28.4329        # canonical constant, m/s
 
@@ -42,7 +42,9 @@ def cps(pers, amps, eccs, starmass, dM=None):
         frac = dM / starmass
         sigma_ln = np.sqrt(np.log1p(frac**2))
         mu_ln = np.log(starmass) - 0.5 * sigma_ln**2
-        M = np.random.lognormal(mean=mu_ln, sigma=sigma_ln, size=P_d.shape)
+        if rng is None:
+            rng = np.random
+        M = rng.lognormal(mean=mu_ln, sigma=sigma_ln, size=P_d.shape)
 
     else:
         M = starmass
@@ -67,7 +69,10 @@ def fold_mass_uncertainty(a, a_err, msini, msini_err, M0, M_err):
 
 
 def hdi_of_samples(samples, cred_mass=0.9):
-    sorted_samples = np.sort(samples)
+    return _hdi_sorted(np.sort(samples), cred_mass)
+
+
+def _hdi_sorted(sorted_samples, cred_mass):
     n_samples = len(sorted_samples)
     interval_idx_inc = int(np.floor(cred_mass * n_samples))
     n_intervals = n_samples - interval_idx_inc
@@ -80,6 +85,56 @@ def hdi_of_samples(samples, cred_mass=0.9):
     hdi_max = sorted_samples[min_idx + interval_idx_inc]
     
     return hdi_min, hdi_max
+
+
+def median_and_intervals(chain, masses):
+    """Sort one parameter at a time, reusing it for the median and all HDIs."""
+    chain = np.asarray(chain)
+    n, ndim = chain.shape
+    medians = np.empty(ndim)
+    intervals = np.empty((len(masses), 2, ndim))
+    for i in range(ndim):
+        column = np.sort(chain[:, i])
+        medians[i] = (np.nan if np.isnan(column[-1]) else
+                      np.mean(column[(n - 1) // 2:n // 2 + 1]))
+        for level, mass in enumerate(masses):
+            intervals[level, :, i] = _hdi_sorted(column, mass)
+    return medians, intervals
+
+
+def ensemble_autocorr_time(chain, thin=1):
+    """emcee's per-walker normalised ACF, batched over walkers and dimensions."""
+    from emcee.autocorr import auto_window, next_pow_two
+    import logging
+
+    steps, walkers, ndim = chain.shape
+    if not steps:
+        raise ValueError('No retained steps for autocorrelation estimation')
+    nfft = 2 * next_pow_two(steps)
+    # Bound FFT workspace even when the chain has many walkers. Each walker
+    # is normalised separately; averaging raw spectra would bias the estimate.
+    batch = max(1, 262144 // (ndim * nfft))
+    spectrum = np.zeros((ndim, nfft // 2 + 1))
+    for start in range(0, walkers, batch):
+        series = chain[:, start:start + batch].transpose(1, 2, 0).copy()
+        series -= series.mean(axis=-1, keepdims=True)
+        energy = np.einsum('...i,...i->...', series, series)
+        transform = np.fft.rfft(series, n=nfft)
+        power = transform.real**2 + transform.imag**2
+        # As in emcee, a zero-variance walker gives an undefined estimate.
+        with np.errstate(invalid='ignore', divide='ignore'):
+            power /= energy[..., None]
+        spectrum += power.sum(axis=0)
+    # Linearity permits a single inverse transform per parameter.
+    acf = np.fft.irfft(spectrum / walkers, n=nfft)[:, :steps]
+    taus = 2 * np.cumsum(acf, axis=1) - 1
+    estimates = np.array([row[auto_window(row, 5)] for row in taus])
+    short = np.count_nonzero(50 * estimates > steps)
+    if short:
+        logging.getLogger('emcee.autocorr').warning(
+            'The chain is shorter than 50 times the integrated autocorrelation '
+            'time for %d parameter(s). Use these estimates with caution.', short)
+    return thin * estimates
 
 
 def hdi_of_chain(chain, cred_mass=0.9):

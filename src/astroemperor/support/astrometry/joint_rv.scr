@@ -3,6 +3,19 @@ from astroemperor.astrometry.joint_astrometry import AUYR_KMS, MAS_PER_RAD, YEAR
 
 # Convert the embedded orbital epochs to native trajectory times once per script.
 _joint_rv_native_times = joint_astrometry.rv_native_times(joint_rv_times)
+_joint_rv_years = (_joint_rv_native_times - joint_astrometry.reference[6]) / YEAR
+
+
+def _perspective_rv(states):
+    """Project rectilinear velocity in the radial/transverse plane, in m/s."""
+    parallax = states[..., 2, None]
+    systemic = states[..., 5, None]
+    radial = systemic * parallax / (AUYR_KMS * MAS_PER_RAD)
+    transverse = np.hypot(states[..., 3, None], states[..., 4, None]) / MAS_PER_RAD
+    position = 1 + _joint_rv_years * radial
+    distance = np.hypot(position, _joint_rv_years * transverse)
+    velocity = (position * radial + _joint_rv_years * transverse**2) / distance
+    return 1000.0 * (velocity * MAS_PER_RAD / parallax * AUYR_KMS - systemic)
 
 
 def space_motion(state):
@@ -17,7 +30,4 @@ def space_motion(state):
 
 def joint_rv_barycentric(theta):
     """Barycentric RV on this run's fixed epoch grid; theta is expanded."""
-    state = joint_astrometry.state(theta)
-    position, velocity = space_motion(state)
-    radial_velocity = (position @ velocity) / np.linalg.norm(position, axis=1)
-    return 1000.0 * (radial_velocity * MAS_PER_RAD / state[2] * AUYR_KMS - state[5])
+    return _perspective_rv(joint_astrometry.state(theta))
