@@ -115,6 +115,8 @@ class emp_retainer(object):
         self.rounder_tables = 4
         self.starmass = 1.
         self.starmass_err = None
+        self.stellar_radius = None  # solar radii, optional for transit predictions
+        self.stellar_metallicity = None  # optional [Fe/H] in dex, for population summaries
         self.multiprocess_method = 1
         self.cores__ = _CORES
         self.evidence = (-np.inf, np.inf)
@@ -159,6 +161,11 @@ class emp_retainer(object):
 
 
     def _init_postprocess_config(self):
+        self.report_config = dict(enabled=False, include_previous_runs=True, diagnostics=True, canvas=True,
+                                  posterior_samples=10_000, theme='auto')
+        self.result_storage = 'standard'  # or 'auto', '100 MB', 'size', 'light', 'full', 'none'
+        self.result_storage_size = 100  # decimal MB per model in 'size' mode
+        self.result_storage_info = None
         # use as point estimate
         self.use_fit = 'max_post'
 
@@ -1018,9 +1025,10 @@ class emp_painter(object):
 
                          }
 
-        self.plot_posteriors = {'modes':[0, 1, 2, 3],
+        self.plot_posteriors = {'modes':[0],
                                 'dtp':None,
-                                'temps':None,
+                                'temps':[0],
+                                'max_points':100_000,
                                 'name':'plot_posteriors',
                                 'scatter_kwargs':{'alpha':0.7,
                                                   's':10},
@@ -1123,7 +1131,8 @@ class emp_painter(object):
                            'nice_name':'PLOT ARVIZ',
                            }
         
-        self.plot_corner_dfm = {'temps':None,
+        self.plot_corner_dfm = {'temps':[0],
+                                'max_points':100_000,
                                 'name':'plot_corner_dfm',
                                 'function':plot_corner_dfm,
                                 'nice_name':'PLOT CORNER DFM',
@@ -1669,6 +1678,8 @@ class emp_counsil(object):
 
         #self.clean_run()
 
+        if getattr(self, 'result_storage', 'none') != 'none':
+            self.save_results()
         self.time_postprocess = time.time() - time_postprocess_init
         if getattr(self, '_cloak_managed_run', False):
             from .cloak.run_lifecycle import finish_cloak_run
@@ -1799,6 +1810,7 @@ class emp_counsil(object):
                     raise
             else:
                 if estimate[0] != -np.inf or final:
+                    self._evidence_estimator = label
                     return estimate[0], estimate[1]
             fallback = attempts[index + 1][2]
             print(f'Are you running a short chain? Evidence with {label} failed! '
@@ -1892,6 +1904,7 @@ class emp_counsil(object):
         if self.switch_RV:
             ymod, err2 = self.temp_model_func(self.ajuste)
             residuals = self.my_data['RV'].values - ymod
+            self._result_rv = (ymod, residuals, err2)
             if self._joint_settings and self.switch_celerite:
                 module = self._temp_model_module
                 gp_mean, _ = module.my_model_support(self.ajuste)
@@ -2880,6 +2893,42 @@ class Simulation(emp_retainer, model_manager,
                     for name, info in components.items()
                 }}
 
+    def sampling_diagnostics(self, *, burnin=None, thin=None):
+        """Inspect the latest postprocessed model after backend cleanup."""
+        from . import restore
+        if not self.saveplace:
+            raise ValueError('No saved model; run postprocess() first')
+        return restore(self.saveplace).sampling_diagnostics(burnin=burnin, thin=thin)
+
+    def report(self, output=None, **options):
+        """Render the target after postprocessing, independently of live backends."""
+        from .target_report import report
+        if not self.saveplace:
+            raise ValueError('No saved model; run postprocess() first')
+        config = {**self.report_config, **options}
+        config.pop('enabled', None)
+        self.report_path = report(Path(self.saveplace).parent, output, **config)
+        return self.report_path
+
+    def save_results(self):
+        """Save the completed model before releasing its sampling backend."""
+        from .result_storage import save_results
+        return save_results(self)
+
+    def predict(self, times=None, observable='RV', samples=1000, **options):
+        """Predict from the most recently postprocessed model."""
+        from . import restore
+        if not self.saveplace:
+            raise ValueError('No saved model; run postprocess() first')
+        return restore(self.saveplace).predict(times, observable, samples, **options)
+
+    def plot(self, name, **options):
+        """Replot the most recently saved model, including after autorun."""
+        from . import restore
+        if not self.saveplace:
+            raise ValueError('No saved model; run postprocess() first')
+        return restore(self.saveplace).plot(name, **options)
+
     def autorun(self, k_start=0, k_end=10):
         self.k_start = k_start
         self.k_end = k_end
@@ -2926,6 +2975,9 @@ class Simulation(emp_retainer, model_manager,
             # CLEAN RUNS
             # CLEAN LOGS! or make a clear separator
 
+        if self.report_config.get('enabled') and self.saveplace:
+            self.report()
+
 
     def run(self):
         time_run_init = time.time()
@@ -2946,6 +2998,9 @@ class Simulation(emp_retainer, model_manager,
 
 
     def _prepare_run(self):
+        from .result_storage import storage_level
+        storage_level(self)  # Reject invalid retention settings before sampling.
+        self._initial_betas = self.engine_config.get('betas')
         if not (self.switch_RV or self.switch_AM):
             raise ValueError('No RV or astrometry measurements are enabled')
         if getattr(self, '_cloak_managed_run', False):
@@ -3161,7 +3216,7 @@ class Simulation(emp_retainer, model_manager,
 
     def _delete_backends(self):
         """Remove only the current model's backend files after postprocessing."""
-        if self.save_backends:
+        if self.save_backends or self.result_storage == 'full':
             return
         from .cloak.run_cleanup import _backend_files, _directory
 

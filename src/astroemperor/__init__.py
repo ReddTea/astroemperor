@@ -3,13 +3,16 @@
 # -*- coding: utf-8 -*-
 
 # Metadata about the package
-__version__ = '1.2.1'
+__version__ = '1.3.0'
 __name__ = 'astroemperor'
 __url__ = "https://astroemperor.readthedocs.io"
 
 def __getattr__(name):
     # Generated likelihoods import numerical submodules, not the simulation,
     # plotting, reporting or model-building stack.
+    if name == 'Collection':
+        from .collection import Collection
+        return Collection
     if name == 'Simulation':
         from .emp import Simulation
         import sys
@@ -87,4 +90,16 @@ def _register_legacy_imports():
 _register_legacy_imports()
 del _register_legacy_imports
 
-__all__ = ['Simulation']
+def restore(path, k=None):
+    """Open a saved run or kN model without importing generated code."""
+    from .results import Results
+    return Results(path, k=k)
+
+
+def report(path, output=None, **options):
+    """Build a standalone scientific report from a target, run or model."""
+    from .target_report import report as build
+    return build(path, output, **options)
+
+
+__all__ = ['Simulation', 'restore', 'Collection', 'report']

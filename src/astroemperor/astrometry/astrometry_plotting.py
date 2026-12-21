@@ -190,6 +190,16 @@ def _catalogue_geometry(observed, background, covariance, native_point=None, com
     return point, polygon
 
 
+def epoch_colormap(name, count, cmap=None):
+    """Shared mission colours for the sky plane and along-scan residuals."""
+    if cmap is not None:
+        return plt.get_cmap(cmap)
+    if 'Gaia' in name:
+        return plc.LinearSegmentedColormap.from_list(
+            'gaia_epochs', ['tab:green', 'tab:blue'], N=count)
+    return plt.get_cmap('plasma')
+
+
 class _Figure:
     def __init__(self, options, count, mode):
         self.options, self.mode = options, mode
@@ -205,12 +215,7 @@ class _Figure:
 
 
     def _cmap(self, data):
-        if self.options.get('cmap') is not None:
-            return plt.get_cmap(self.options['cmap'])
-        if 'Gaia' in data['name']:
-            return plc.LinearSegmentedColormap.from_list(
-                'gaia_epochs', ['tab:green', 'tab:blue'], N=len(data['unbinned']['times']))
-        return plt.get_cmap('plasma')
+        return epoch_colormap(data['name'], len(data['unbinned']['times']), self.options.get('cmap'))
 
     def sky(self, curve, datasets):
         axis, options, mode = self.axes[0], self.options, self.mode
@@ -292,7 +297,7 @@ class _Figure:
 
     def finish(self, filename, planet=None):
         fig, axes, options = self.fig, self.axes, self.options
-        output = Path(options.get('saveloc', '.')) / 'plots' / 'models'
+        output = Path(options.get('output_dir') or Path(options.get('saveloc', '.')) / 'plots' / 'models')
         output.mkdir(parents=True, exist_ok=True)
         if planet is not None:
             filename += f'_planet_{planet + 1}'
@@ -416,13 +421,18 @@ def _legacy_hipparcos_catalogue(model, runtime, source, report, orbital, state):
 
 
 
-@_monospace
 def plot_joint(model, input_theta, options=None, filename='astrometry_model', gaia_only=False):
     from ..canvas import _iad_plot_parameters, _iad_plot_runtime
-    options = {**default_plot_options(), **(options or {})}
+    options = options or {}
     runtime = _iad_plot_runtime(model, options.get('saveloc'))
     _, theta = _iad_plot_parameters(model, input_theta, runtime)
-    joint = runtime['joint_astrometry']
+    return draw_joint(runtime['joint_astrometry'], theta, options, filename, gaia_only)
+
+
+@_monospace
+def draw_joint(joint, theta, options, filename, gaia_only=False):
+    """Render an expanded fitted state, also usable from portable results."""
+    options = {**default_plot_options(), **options}
     reports = joint.components(theta, diagnostics=True)
     # Select a display subset, retaining the parameters of the full joint fit.
     terms = ({'Gaia DR4': joint.terms['Gaia DR4']} if gaia_only else joint.terms)

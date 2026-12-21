@@ -34,7 +34,7 @@ from .globals import _PLATFORM_SYSTEM, _CORES
 from .qol_utils import (create_directory_structure, fold_dataframe,
                         get_run_temp_directory, get_support, load_generated_module)
 from .math_utils import running
-from .plotting_utils import format_sky_axis, set_spine_width
+from .plotting_utils import format_sky_axis, set_spine_width, temperature_colors
 
 from reddcolors import Palette
 
@@ -446,48 +446,52 @@ def plot_trace2(sampler=None, eng_name='', my_model=None, options={}):
     pl.close('all')
 
 
-def plot_corner_dfm(sampler=None, eng_name='', my_model=None, options={}):
-    #az.rcParams['plot.max_subplots'] = 60
+def _plot_indices(count, options):
+    """Keep paired posterior coordinates and scores, without changing sampler RNG."""
+    limit = options.get('max_points')
+    if limit is None:
+        return slice(None)
+    if isinstance(limit, bool) or not isinstance(limit, (int, np.integer)) or limit < 1:
+        raise ValueError('max_points must be a positive integer or None')
+    if count <= limit:
+        return slice(None)
+    return np.sort(np.random.default_rng(0).choice(count, limit, replace=False))
+
+
+def _posterior_points(chain, scores, options):
+    # Never subsample the chronological trace mode.
+    rows = slice(None) if 3 in options['modes'] else _plot_indices(len(chain), options)
+    return [chain[rows], scores[rows]]
+
+
+def plot_corner_dfm(sampler=None, eng_name='', my_model=None, options=None):
+    """Draw one cold-chain corner per block using only sampled coordinates."""
+    if eng_name != 'reddemcee':
+        return
     import corner
-    saveplace = options['saveloc'] + '/plots/arviz/'
-    fmt = options['format']
-    burnin = options['burnin']
-    thin = options['thin']
 
-    pbar = tqdm(total=len([1 for _ in my_model]))
-
-    if eng_name == 'reddemcee':
-        data_to_plot = sampler.get_chain(flat=True,
-                                         discard=burnin,
-                                         thin=thin)
-        for b in my_model:
-            if b.ndim_ == 0:
-                pbar.update(1)
-                break
-            vn_b = np.array(b.get_attr('mininame'))[b.C_]
-            savefigname = saveplace + f'corner {b.name_}.{fmt}'
-            color_b = Color_Cycler[b.bnumber_]
-            fig = corner.corner(data_to_plot[:, b.slice],
-                                color=color_b,
-                                labels=vn_b,
-                                #truths=b.get_attr('value'),
-                                label_kwargs={'fontsize':20},
-                                )  # might be sim.ajuste
-            for ax in fig.axes:
-                set_spine_width((ax,), 2)
-                ax.tick_params(labelsize=20)
-
-            pl.tight_layout()
-            pl.subplots_adjust(hspace=0)
-            pl.subplots_adjust(wspace=0)
-            pl.savefig(savefigname)
-            pl.close()
-
-            pbar.update(1)
-            pl.close('all')
-            gc.collect()
-    else:
-        print(f'Plot Corner DFM not yet built for {eng_name}')
+    folder = Path(options['saveloc']) / 'plots' / 'arviz'
+    folder.mkdir(parents=True, exist_ok=True)
+    draws = sampler.get_chain(flat=True, discard=options['burnin'], thin=options['thin'])
+    draws = draws[_plot_indices(len(draws), options)]
+    for block in tqdm(list(my_model)):
+        if not block.ndim_:
+            continue
+        # block.slice indexes the expanded model, not a chain with fixed
+        # parameters removed. cpointer indexes the corresponding free columns.
+        columns = block.cpointer
+        labels = [p.mininame or p.name for p in block[block.C_]]
+        with pl.rc_context({'font.family': 'DejaVu Sans'}):
+            fig = corner.corner(draws[:, columns], color=Color_Cycler[block.bnumber_-1],
+                                labels=labels, max_n_ticks=3, label_kwargs={'fontsize': 14},
+                                hist_kwargs={'linewidth': 1.5}, quiet=True)
+            try:
+                for ax in fig.axes:
+                    set_spine_width((ax,), 1.5)
+                    ax.tick_params(labelsize=10, direction='in')
+                fig.savefig(folder / f"corner {block.name_}.{options['format']}", bbox_inches='tight')
+            finally:
+                pl.close(fig)
 
 
 def plot_KeplerianModel_old(my_data=None, my_model=None, res=[], common_t=0, options=None):
@@ -1151,7 +1155,7 @@ def super_plots(chains=[], posts=[], options={}, my_model=None, ncores=None):
     # Finish one temperature before fetching the next HDF-backed row.
     i = 0
     for ti in temps:
-        points = [chains[ti], posts[ti]]
+        points = _posterior_points(chains[ti], posts[ti], options)
         tasks = []
         for b in my_model:
             if b.ndim_ > 0:
@@ -1327,8 +1331,7 @@ def plot_histograms(chains=[], posts=[], options={}, my_model=None, ncores=None)
 
 
 def plot_betas(betas=[], logls=[], setup=[], Z=0, options={}):
-    cmap = matplotlib.colormaps['plasma']
-    colors = cmap(np.linspace(0, 0.85, setup[0]))
+    colors = temperature_colors(setup[0])
     # TODO check if this works
 
     saveplace = options['saveloc']
@@ -1389,8 +1392,7 @@ def plot_rates(betas=[], tsw=[], smd=[], setup=[], options={}, run_config={}):
     saveplace = options['saveloc']
     ptfmt = options['format']
     pbar = tqdm(total=setup[0]-1)
-    cmap = matplotlib.colormaps['plasma']
-    colors = cmap(np.linspace(0, 0.85, setup[0]))
+    colors = temperature_colors(setup[0])
     window = options['window']
     adapt_batches = run_config['adaptation_batches']
     adapt_nsweeps = run_config['adaptation_nsweeps']

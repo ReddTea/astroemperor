@@ -102,7 +102,7 @@ def median_and_intervals(chain, masses):
     return medians, intervals
 
 
-def ensemble_autocorr_time(chain, thin=1):
+def ensemble_autocorr_time(chain, thin=1, *, warn=True):
     """emcee's per-walker normalised ACF, batched over walkers and dimensions."""
     from emcee.autocorr import auto_window, next_pow_two
     import logging
@@ -130,7 +130,7 @@ def ensemble_autocorr_time(chain, thin=1):
     taus = 2 * np.cumsum(acf, axis=1) - 1
     estimates = np.array([row[auto_window(row, 5)] for row in taus])
     short = np.count_nonzero(50 * estimates > steps)
-    if short:
+    if warn and short:
         logging.getLogger('emcee.autocorr').warning(
             'The chain is shorter than 50 times the integrated autocorrelation '
             'time for %d parameter(s). Use these estimates with caution.', short)

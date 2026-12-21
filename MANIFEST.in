@@ -8,6 +8,9 @@ include src/astroemperor/support/pools/*.pool
 include src/astroemperor/support/priors/*.prior
 include src/astroemperor/support/astrometry/*
 include src/astroemperor/support/*.scr
+include src/astroemperor/support/report/*.html
+include src/astroemperor/support/report/*.css
+include src/astroemperor/support/report/*.js
 
 prune manuscript
 exclude Private/

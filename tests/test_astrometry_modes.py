@@ -371,6 +371,9 @@ class AstrometryModesTests(unittest.TestCase):
             sim.load_data('target')
 
     def test_joint_figures_all_modes_planet_counts_fixed_parameters_and_covariance(self):
+        from types import SimpleNamespace
+        from astroemperor.report_data import _astrometry
+
         self.write_catalogue()
         for mode, count in [('GDR4_ONLY', 0), ('GDR4_ONLY', 1), ('GDR4_ONLY', 3),
                              ('GDR4_HIAD', 3), ('GDR4_HCAT', 1)]:
@@ -398,6 +401,18 @@ class AstrometryModesTests(unittest.TestCase):
                 _, expanded = canvas._iad_plot_parameters(model, theta, runtime)
                 joint = runtime['joint_astrometry']
                 reports = joint.components(expanded, True)
+                sky = _astrometry(SimpleNamespace(joint_model=lambda: (joint, expanded)), [])
+                for plane, static in zip(sky['planes'], [figure, *figure.planet_figures], strict=True):
+                    np.testing.assert_allclose(plane['t'][[0, -1]], static.orbit_curve_times_tcb[[0, -1]])
+                    np.testing.assert_allclose(plane['xy'][[0, -1]], static.orbit_curve.T[[0, -1]])
+                    for mission, obs in zip(sky['missions'], plane['observations'], strict=True):
+                        if mission.get('catalogue'):
+                            np.testing.assert_allclose(obs['center'], static.catalogue_data['point'])
+                            continue
+                        expected = static.astrometry_data[mission['name']]
+                        np.testing.assert_allclose(obs['native']['segments'], expected['segments'])
+                        np.testing.assert_allclose(obs['native']['xy'], expected['observations'])
+                        self.assertEqual(len(obs['native']['colors']), len(expected['times']))
                 for name, data in figure.astrometry_data.items():
                     np.testing.assert_allclose(data['residuals'], reports[name]['residuals'])
                     np.testing.assert_allclose(data['sigma'], np.sqrt(reports[name]['variance']))

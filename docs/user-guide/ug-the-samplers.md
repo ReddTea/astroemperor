@@ -26,7 +26,7 @@ More information on `reddemcee`'s options can be found on [reddemcee's documenta
 |---------------|------------|------------------------------------------------|
 | setup         | list       | [ntemps, nwalkers, nsweeps, nsteps]            |
 | betas         | (opt) list | The specific temperature ladder to start with. |
-| moves         | (opt) list | Weighted move dictionaries: `name` is `stretch` or `de`, `weight` defaults to 1, and other keys are passed to the move. `None` uses reddemcee's default Stretch move. |
+| moves         | (opt) list | Weighted move dictionaries: `name` is `stretch`, `de` or `snooker`, `weight` defaults to 1, and other keys are passed to the move. `None` uses reddemcee's default Stretch move. |
 | tsw_history   | (opt) bool | Saves the temperature swap rate. |
 | smd_history   | (opt) bool | Saves the swap mean distance.    |
 | adapt_mode    | str        | Uses different adaptation schemes.             |
@@ -47,12 +47,14 @@ sim.engine_config['adapt_nu'] = 0.5
 sim.engine_config['betas'] = [1.0, 0.624, 0.3673, 0.3414, 0.]
 ```
 
-For a mixture of Stretch and differential evolution moves, specify the weights below. reddemcee normalises them.
+For a 40/40/20 mixture of Stretch, DE and DESnooker, specify the weights below. reddemcee normalises them.
 
 ```python
 sim.engine_config.update(
-    moves=[dict(name='stretch', a=1.6, weight=0.4), dict(name='de', weight=0.6)],
-    adapt_mode='SAR', adapt_tau=100, adapt_nu=1,
+    moves=[dict(name='stretch', a=1.6, weight=0.4),
+           dict(name='de', weight=0.4),
+           dict(name='snooker', gammas=1.7, weight=0.2)],
+    adapt_mode='SAR', adapt_tau=300, adapt_nu=2,
 )
 ```
 

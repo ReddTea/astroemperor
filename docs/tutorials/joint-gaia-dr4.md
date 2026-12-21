@@ -54,6 +54,19 @@ Keep `ref_epoch` as a JD together with `ref_epoch_timescale`; it is an epoch, no
 
 The default coordinate anchor is the newest supported usable catalogue release. `sim.astrometry_reference` explicitly overrides it. Choosing an anchor does not add its measured vector or covariance as a prior or another likelihood term. The three DR4 modes never fit overlapping Gaia DR2/DR3 catalogue likelihoods alongside the DR4 epochs.
 
+For example, a minimal `AM/HIP123_hipgaia.catalogues` for `GDR4_ONLY` can contain
+just one row (illustrative values, not measurements of HIP123):
+
+```text
+catalog source_id ref_epoch ref_epoch_format ref_epoch_timescale ra dec parallax pmra pmdec radial_velocity astro_pipeline unreliable_astrometry
+GDR4 3937211745905473025 2457936.875 jd tcb 70.0 -30.0 65.0 200.0 -90.0 120.0 3 False
+```
+
+Keep the source ID as exact decimal digits matching the separate GDR4 epoch
+file. RA and Dec are in degrees, parallax in mas, proper motions in mas/yr,
+and systemic radial velocity in km/s. Copy the quality flags from the actual
+catalogue; do not change them to force acceptance.
+
 A GDR4 reference must have native `astro_pipeline=3`, `unreliable_astrometry` explicitly false, and JD TCB epoch metadata. Invalid or ambiguous preferred inputs raise errors. A physical reference also needs a sourced systemic radial velocity in km/s; instrument RV offsets are separate parameters. `radial_velocity_error` optionally allows that systemic velocity to vary against an external measurement.
 
 Source identifiers are release-specific. An older Gaia reference can supply the coordinate anchor without establishing a DR4 association, even when its identifier happens to match the DR4 integer. Its identity is recorded as `unresolved`; the loader retains the older identifier and does not invent a crossmatch. An evidenced `gdr4_source_id` or a matching GDR4 reference row establishes `verified` identity. These explicit DR4 identifiers must match the epoch data; a mismatch remains an error. Generic physical references without identity metadata also remain unresolved.

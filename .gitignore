@@ -31,3 +31,6 @@ temp*
 datalogs*
 *.pyc
 *.so
+
+# Local planning notes
+/TODO_multimodal_posterior.md

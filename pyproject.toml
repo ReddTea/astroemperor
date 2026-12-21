@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "astroemperor"
-version = "1.2.1"
+version = "1.3.0"
 authors = [{ name="ReddTea", email="redd@tea.com"}]
 description = "Flexible python exoplanet fitter"
 readme = "README.md"
