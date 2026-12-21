@@ -90,8 +90,10 @@ def _payload(runs, selected, count, seed, burnin, thin, theme, diagnostics=True,
 
 def report(path, output=None, *, include_previous_runs=False, posterior_samples=10_000,
            seed=0, burnin=None, thin=None, theme='auto', diagnostics=True, independent_runs=None,
-           canvas=True):
-    """Write an offline HTML report and return its path. No sampling or network access."""
+           canvas=True, parameter_summary='median'):
+    """Write a portable report. parameter_summary selects the initial Overview display."""
+    if parameter_summary not in ('mean', 'median', 'max'):
+        raise ValueError('parameter_summary must be mean, median or max')
     count = _index(posterior_samples, 'posterior_samples')
     if theme not in ('auto', 'light', 'dark'):
         raise ValueError('theme must be auto, light or dark')
@@ -107,6 +109,7 @@ def report(path, output=None, *, include_previous_runs=False, posterior_samples=
             raise ValueError('independent_runs requires diagnostics=True')
     payload = _payload(runs, selected, count, seed, burnin, thin, theme, diagnostics, independent_runs,
                        canvas)
+    payload['parameterSummary'] = parameter_summary
     # A target or instrument may contain arbitrary markup, even a closing script tag.
     data = json.dumps(_plain(payload), allow_nan=False, separators=(',', ':')).replace('<', r'\u003c')
     html = (_ASSETS / 'index.html').read_text(encoding='utf8')

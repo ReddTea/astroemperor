@@ -81,7 +81,8 @@ function pair(m){
   return [m.k,(run.models[i-1]??run.models[i+1]??m).k];
 }
 function resetLocal(){
-  state={posteriorView:state?.posteriorView,figureBlock:state?.figureBlock,
+  state={parameterSummary:state?.parameterSummary??data.parameterSummary,
+    posteriorView:state?.posteriorView,figureBlock:state?.figureBlock,
     sampleSection:'ladder',temperature:'T',stepScale:'linear',smooth:50,hiddenTemp:new Set(),param:0,
     view:'phase',hidden:new Set(),removed:new Set(),planet:1,astro:0,display:'native',
     amType:'r',compareAL:false,orbitSamples:false,landmarks:true,skyErrors:true,errors:true,raw:focus===0,band:true,epoch:0,
@@ -480,6 +481,37 @@ function moveSchedule(moves){
   const total=moves.reduce((sum,m)=>sum+(m.weight??1),0);
   return moves.map(m=>esc(names[m.name]??m.name)+' '+pretty(100*(m.weight??1)/total)+'%').join(' · ');
 }
+const summaries=[['mean','Mean ± SD'],['median','Median · 16–84%'],['max','MAP · 68.27% HDI']];
+function parameterEstimate(p){
+  if(!p)return '—';
+  if(num(p.fixed)||p.fixed===true)return pretty(num(p.fixed)?p.fixed:p.value)+' (fixed)';
+  const mode=state.parameterSummary;
+  const value=mode==='mean'?p.value_mean:mode==='max'?p.value_max:p.value_median;
+  if(!num(value))return num(p.value)?'<span class="note">Fit: '+pretty(p.value)+'</span>':'—';
+  if(mode==='mean')return plusMinus(value,p.sigma);
+  const [lo,hi]=(mode==='max'?p.hdi68:p.q16_q84)??[];
+  if(!num(lo)||!num(hi)||hi<lo)return pretty(value)+' <span class="note">[—]</span>';
+  const outside=value<lo||value>hi;
+  const title=esc((mode==='max'?'MAP':'Median')+' '+pretty(value)+' · ['+pretty(lo)+', '+pretty(hi)+']');
+  // Offsets to the endpoints, not unsigned errors: a joint MAP can
+  // lie outside the marginal HDI, putting both bounds on the same side.
+  const upper=hi-value,lower=lo-value;
+  const scale=Math.min(Math.abs(lower)||Infinity,Math.abs(upper)||Infinity);
+  const offset=d=>d===0?'0':(d>0?'+':'−')+measurement(value,Math.abs(d))[1];
+  return '<span title="'+title+'">'+measurement(value,scale)[0]+
+    '<span class="asym"><span>'+offset(upper)+'</span><span>'+offset(lower)+'</span></span>'+
+    (outside?'<sup class="outside" aria-label="outside interval">†</sup>':'')+'</span>';
+}
+function parameterNote(ms){
+  const mode=state.parameterSummary;
+  const text={mean:'Marginal mean ± posterior standard deviation.',
+    median:'Marginal median with asymmetric errors to the 16th and 84th percentiles.',
+    max:'MAP with signed offsets to the upper and lower bounds of the shortest marginal 68.27% HDI. Hover for the bounds.'}[mode];
+  const sources=ms.filter(m=>m.interval_draws).map(m=>modelName(m)+': '+m.interval_draws.toLocaleString());
+  const estimated=mode!=='mean'&&sources.length?' Intervals estimated from retained draws ('+sources.join(' · ')+').':'';
+  const note=mode==='mean'?'':' † Estimate outside the interval. [—] Interval unavailable.';
+  return '<p class="note">'+text+estimated+note+' Display only; fitted curves and residuals are unchanged. Prior bounds are not credible intervals. Planet numbers are as fitted, not matched between models.</p>';
+}
 function overview(){
   const ms=shown(),m=selected(),ref=reference(),rows=ms.map(a=>{
     const s=a.stats;
@@ -534,12 +566,13 @@ function overview(){
     const labels=new Set(ms.map(a=>a.rv?.instruments[instrument]).filter(Boolean));
     const label=parameterLabel(key,params.find(Boolean)?.unit);
     return [esc(label)+(labels.size===1?' · '+esc([...labels][0]):''),limits,...params.map(p=>
-      p?plusMinus(p.value_median??p.value,p.sigma):'—')];
+      parameterEstimate(p))];
   }));
   const orbital=names.filter(n=>/^(Period|Amplitude|Eccentricity|Inclination|Jitter|Minimum Mass|Mass|Semi-Major Axis)/.test(n));
-  if(orbital.length)html+=section('Orbits and jitter',paramTable(orbital)+
-    '<p class="note">Marginal median ± posterior standard deviation where available. Bounds are prior limits, not credible intervals. Derived: no separate prior. Planet numbers are as fitted, not matched between models.</p>');
-  if(names.length)html+='<details><summary>All parameters</summary>'+paramTable(names)+'</details>';
+  if(names.length)html+='<section id="estimates"><div class="bar"><h2>'+(orbital.length?'Orbits and jitter':'Parameter estimates')+
+    '</h2>'+buttons('parameterSummary',summaries,state.parameterSummary)+'</div>'+
+    (orbital.length?paramTable(orbital):'')+parameterNote(ms)+
+    '<details data-reference="parameters"><summary>All parameters</summary>'+paramTable(names)+'</details></section>';
   return html;
 }
 function radial(){
@@ -869,6 +902,10 @@ document.addEventListener('click',e=>{
       if(focus!==+k){focus=+k;resetLocal();}
       state.sampleSection=section;tab='sampling';break;
     }
+    case 'parameterSummary':
+      state.parameterSummary=v;render();
+      $('estimates').querySelector('button[aria-pressed="true"]').focus({preventScroll:true});
+      return;
     case 'showTemperatures':state.hiddenTemp.clear();break;
     case 'run':pickRun(+v);break;
     case 'all':visible=new Set(run.models.map(m=>m.k));break;

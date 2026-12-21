@@ -32,5 +32,18 @@ datalogs*
 *.pyc
 *.so
 
-# Local planning notes
-/TODO_multimodal_posterior.md
+# Internal planning, review instructions and scratch notes
+/.github/instructions/*.md
+/documentation-unused-files.txt
+/docs/pastable
+/FAQ
+[Tt][Oo][Dd][Oo]*.md
+[Tt][Oo][Dd][Oo]*.txt
+[Nn][Oo][Tt][Ee][Ss]
+[Nn][Oo][Tt][Ee][Ss]*.md
+[Nn][Oo][Tt][Ee][Ss]*.txt
+*[-_.][Nn][Oo][Tt][Ee][Ss].md
+*[-_.][Nn][Oo][Tt][Ee][Ss].txt
+[Ii]nternal/
+[Ii]nternal[-_]*.md
+*.notes

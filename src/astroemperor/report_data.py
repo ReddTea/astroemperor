@@ -6,6 +6,7 @@ import re
 import numpy as np
 
 from .cloak.activity import periodogram, spectral_window
+from .math_utils import median_and_intervals
 from .param_repo import ParameterLayout, physical_orbit_parameters
 from .support.vectorised.models import keplerian
 
@@ -21,6 +22,12 @@ def _posterior(result, count, seed):
     if not result.has_chain or not count:
         return {}, []
     draws = result._posterior_draws(count, np.random.default_rng(seed), cap=True)
+    columns, planets = _physical_columns(result, draws, seed)
+    return dict(count=len(draws), names=list(result.free_names),
+                columns={k: _series(v) for k, v in columns.items() if np.ptp(v) > 0}), planets
+
+
+def _physical_columns(result, draws, seed):
     columns = {name: values for name, values in zip(result.free_names, draws.T)}
     planets = []
     blocks = result.metadata.get('blocks', [])
@@ -71,8 +78,46 @@ def _posterior(result, count, seed):
             for label, column in zip(('Period', 'Amplitude', 'Phase', 'Eccentricity', 'Longitude'),
                                      orbit.T):
                 columns.setdefault(f'{label} {i}', column)
-    return dict(count=len(draws), names=list(result.free_names),
-                columns={k: _series(v) for k, v in columns.items() if np.ptp(v) > 0}), planets
+    return columns, planets
+
+
+def _parameter_summaries(result):
+    """Use original summaries, reconstructing missing intervals for older results."""
+    params = [dict(p) for p in result.parameters]
+    # Legacy RV-only dynesty stores raw weighted samples in its summary and
+    # the final likelihood sample as "max", not a joint posterior maximum.
+    unweighted_needed = result.metadata.get('engine') == 'dynesty' and not result.has_joint
+    pending = []
+    for p in params:
+        # New snapshots store a fixed value (possibly zero); legacy ones a flag.
+        if p.get('fixed') is not None and p['fixed'] is not False:
+            continue
+        if unweighted_needed:
+            for key in ('value_max', 'value_mean', 'value_median', 'sigma', 'q16_q84', 'hdi68'):
+                p.pop(key, None)
+        if p.get('q16_q84') is None or p.get('hdi68') is None:
+            pending.append(p)
+    if not pending or not result.has_chain:
+        return params, 0
+
+    # Independent of the plot subsample. Use complete retained ensembles for
+    # compact snapshots and bounded reads for older multi-GB backends.
+    if result.metadata['settings'].get('cherry', {}).get('cherry'):
+        draws = result._posterior_draws(131072, np.random.default_rng(0), cap=True)
+    else:
+        draws = result.get_chain(max_points=131072)
+    columns, _ = _physical_columns(result, draws, 0)
+    for p in pending:
+        values = columns.get(p['name'])
+        if values is None or not len(values) or not np.isfinite(values).all():
+            continue
+        median, _, quantiles, hdi = median_and_intervals(values[:, None], (), report_bounds=True)
+        p.update(q16_q84=quantiles[:, 0], hdi68=hdi[:, 0])
+        for key, value in [('value_mean', np.mean(values)), ('sigma', np.std(values)),
+                           ('value_median', median[0])]:
+            if p.get(key) is None:
+                p[key] = value
+    return params, len(draws)
 
 
 def _spectrum(label, source, group, t, y=None, err=None, flags=None):
@@ -264,6 +309,7 @@ def model_data(result, count, seed, spectra):
             notes.append('Invalid final inverse-temperature ladder. Check the evidence.')
     if settings.get('cherry', {}).get('cherry'):
         notes.append('Posterior draws use a probability filter.')
+    parameters, interval_draws = _parameter_summaries(result)
     posterior, planets = _posterior(result, count, seed)
     rv = _rv(result, planets, spectra)
     astro = _astrometry(result, planets) if result.has_joint else None
@@ -288,4 +334,5 @@ def model_data(result, count, seed, spectra):
                 burnin=info['original_discard'] if info else result.burnin,
                 mass=settings.get('starmass'), feh=settings.get('stellar_metallicity'),
                 estimator=meta.get('evidence_estimator'), stats=stats, notes=notes, beta=last,
-                parameters=result.parameters, rv=rv, astro=astro, posterior=posterior)
+                parameters=parameters, interval_draws=interval_draws,
+                rv=rv, astro=astro, posterior=posterior)

@@ -67,7 +67,7 @@ def _metadata(sim, level, theta):
     from . import __version__
     params = [p for block in sim.model for p in block]
     fields = [key for key, _ in CHAIN_SUMMARY_COLUMNS] + [
-        'unit', 'value', 'fixed', 'prior', 'prargs', 'limits', 'has_prior']
+        'unit', 'value', 'fixed', 'prior', 'prargs', 'limits', 'has_prior', 'q16_q84', 'hdi68']
     blocks = []
     orbits = []
     for block in sim.model:
@@ -87,6 +87,7 @@ def _metadata(sim, level, theta):
                      if getattr(sim, 'endit_script', None) == 'endit_freeze1.scr' else None),
         engine=sim.engine__.__name__, engine_version=getattr(sim.engine__, '__version__', None),
         settings=_fields(sim, ('engine_config', 'run_config', 'cherry', 'astrometry_mode',
+                               'initialisation', 'inherit_betas',
                                'gdr4_transit_binning', 'gdr4_transit_acceleration',
                                'astrometry_backend', 'rv_time_scale', 'astrometry_reference',
                                'starmass', 'starmass_err', 'stellar_metallicity', 'stellar_radius',

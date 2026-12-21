@@ -47,6 +47,48 @@ sim.engine_config['adapt_nu'] = 0.5
 sim.engine_config['betas'] = [1.0, 0.624, 0.3673, 0.3414, 0.]
 ```
 
+### Starting successive models
+
+```python
+sim.initialisation = 'tempered'  # default
+sim.inherit_betas = True         # default, independent of initialisation
+sim.autorun(0, 3)
+```
+
+The first model draws from the configured starting ranges. Thereafter
+`tempered` copies the previous model's **joint** free coordinates for each
+temperature and walker, matching parameter names, block types and
+parameterisations rather than column numbers. Newly free parameters use
+`init_pos` or their normal starting ranges. If the new prior rejects a
+walker (for example after tightening bounds), only that row is redrawn.
+`smart` instead uses the previous Keplerian summary ranges during autorun;
+`random` draws from the configured starting ranges every time.
+
+By default, the final inverse temperatures become the next starting ladder.
+Set `sim.inherit_betas = False` to use your configured ladder instead.
+The **first recorded** beta may already differ from its starting value
+because reddemcee adapts during sampling.
+
+To start a new fit from an earlier model, configure the same target, instruments,
+epoch and astrometry mode, then select a source before sampling:
+
+```python
+sim.warm_start('datalogs/51Peg/run_2', k=1)  # or sim.warm_start(emp.restore(...))
+sim.autorun(2, 2)                          # new two-planet fit
+```
+
+A run directory without `k` selects its highest model with a saved ensemble.
+A model folder or standalone `ensemble.npz` also works. With a different
+temperature count, EMPEROR resizes the positive ladder in log beta, preserving
+an exact zero endpoint. It selects the nearest positive log beta for each
+positive temperature and the hottest source for beta zero. With a different
+walker count it resamples whole rows, never averages parameter vectors.
+This is **not** a checkpoint continuation: log priors and likelihoods are
+recomputed, adaptation restarts, and the new fit still needs burn-in and
+mixing checks. A cold posterior alone cannot recover the old hot states.
+
+### Moves and adaptation
+
 For a 40/40/20 mixture of Stretch, DE and DESnooker, specify the weights below. reddemcee normalises them.
 
 ```python

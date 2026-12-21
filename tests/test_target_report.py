@@ -97,6 +97,46 @@ class ReportTests(unittest.TestCase):
                 sim.report()
             self.assertEqual(target.read_bytes(), original)
 
+    def test_parameter_summary_selector_and_old_snapshot_intervals(self):
+        folder = self.model(1, 1)
+        with h5py.File(folder / 'restore/results.h5', 'r+') as f:
+            metadata = json.loads(f['metadata'][()].tobytes())
+            p = metadata['parameters'][0]
+            # A joint maximum outside the shortest marginal interval is legitimate.
+            p.update(value_max=25., value_max_lk=19., value_median=4.5,
+                     value_mean=7., sigma=8., value_low1=3., value_high1=4.)
+            del f['metadata']
+            _write_json(f, 'metadata', metadata)
+            f['cold/chain'][3, :, 0] = [1., 2., 3., 4.]
+            f['cold/chain'][5, :, 0] = [5., 6., 10., 25.]
+        for mode in ('median', 'mean', 'max'):
+            page = payload(emp.report(folder, parameter_summary=mode, posterior_samples=0))
+            self.assertEqual(page['parameterSummary'], mode)
+            model = page['runs'][0]['models'][0]
+            self.assertEqual(model['interval_draws'], 8)
+            p = model['parameters'][0]
+            self.assertEqual(p['value_max'], 25.)
+            self.assertEqual(p['hdi68'], [1., 6.])
+            np.testing.assert_allclose(p['q16_q84'], np.percentile([1,2,3,4,5,6,10,25], [16,84]))
+            self.assertEqual(p['value_mean'], 7.)
+        with self.assertRaisesRegex(ValueError, 'parameter_summary'):
+            emp.report(folder, parameter_summary='unknown')
+
+    def test_light_summary_uses_original_bounds_without_a_chain(self):
+        folder = self.model(1, 1, light=True)
+        with h5py.File(folder / 'restore/results.h5', 'r+') as f:
+            metadata = json.loads(f['metadata'][()].tobytes())
+            metadata['parameters'][0].update(value_max=12., q16_q84=[3., 9.], hdi68=[2., 7.])
+            del f['metadata']
+            _write_json(f, 'metadata', metadata)
+        page = payload(emp.report(folder))
+        self.assertEqual(page['parameterSummary'], 'median')
+        model = page['runs'][0]['models'][0]
+        self.assertEqual(model['interval_draws'], 0)
+        self.assertEqual(model['parameters'][0]['hdi68'], [2., 7.])
+        self.assertEqual(model['parameters'][0]['q16_q84'], [3., 9.])
+        self.assertNotIn('hdi68', model['parameters'][1])
+
     def test_canvas_images_are_local_optional_and_model_specific(self):
         from matplotlib.image import imsave
         folder = self.model(1, 0, light=True)

@@ -58,6 +58,16 @@ class ResultTests(unittest.TestCase):
         sim.save_results()
         light = emp.restore(original)
         self.assertFalse(light.has_chain)
+        # Report bounds survive even without a retained chain, including derived orbits.
+        from astroemperor.math_utils import hdi_of_samples
+        self.assertTrue(any(p['derived'] for p in light.parameters))
+        for p in light.parameters:
+            if p.get('fixed') is None:
+                self.assertEqual(len(p['q16_q84']), 2)
+                self.assertEqual(len(p['hdi68']), 2)
+        period = next(p for p in light.parameters if p['name'] == 'Period 1')
+        np.testing.assert_allclose(period['q16_q84'], np.percentile(cold[:, 0], [16, 84]))
+        np.testing.assert_allclose(period['hdi68'], hdi_of_samples(cold[:, 0], .6826894921370859))
         self.assertNotIn('corner', light.available_plots)
         with self.assertRaisesRegex(ValueError, 'No saved chain'):
             light.get_chain()

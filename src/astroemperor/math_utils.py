@@ -87,18 +87,33 @@ def _hdi_sorted(sorted_samples, cred_mass):
     return hdi_min, hdi_max
 
 
-def median_and_intervals(chain, masses):
+# Central probability within one standard deviation of a Gaussian.
+ONE_SIGMA_MASS = 0.6826894921370859
+
+
+def median_and_intervals(chain, masses, *, report_bounds=False):
     """Sort one parameter at a time, reusing it for the median and all HDIs."""
     chain = np.asarray(chain)
     n, ndim = chain.shape
     medians = np.empty(ndim)
     intervals = np.empty((len(masses), 2, ndim))
+    if report_bounds:
+        quantiles = np.empty((2, ndim))
+        hdi = np.empty((2, ndim))
+        ranks = np.array([.16, .84]) * (n - 1)
+        left, right = np.floor(ranks).astype(int), np.ceil(ranks).astype(int)
     for i in range(ndim):
         column = np.sort(chain[:, i])
         medians[i] = (np.nan if np.isnan(column[-1]) else
                       np.mean(column[(n - 1) // 2:n // 2 + 1]))
         for level, mass in enumerate(masses):
             intervals[level, :, i] = _hdi_sorted(column, mass)
+        if report_bounds:
+            # Linear sample quantiles from this same sort, not the legacy HDI levels.
+            quantiles[:, i] = column[left] + (ranks - left) * (column[right] - column[left])
+            hdi[:, i] = _hdi_sorted(column, ONE_SIGMA_MASS)
+    if report_bounds:
+        return medians, intervals, quantiles, hdi
     return medians, intervals
 
 

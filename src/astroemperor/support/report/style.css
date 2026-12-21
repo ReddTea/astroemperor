@@ -62,6 +62,9 @@ table{width:100%;border-collapse:collapse;font-size:13px;margin:0 0 12px}
 th,td{text-align:right;padding:9px 8px;border-bottom:1px solid var(--rule);white-space:nowrap}
 th{font-size:12px;color:var(--note);font-weight:500}
 th:first-child,td:first-child{text-align:left;padding-left:4px}
+#estimates td{font-variant-numeric:tabular-nums}
+.asym{display:inline-grid;vertical-align:middle;text-align:left;font-size:.83em;line-height:1.12;margin-left:.32em}
+.outside{color:var(--warn);font-weight:700;margin-left:.2em}
 tr.active{background:var(--soft)}
 td button{min-height:26px;padding:3px 7px}
 tbody tr:hover{background:var(--soft)}

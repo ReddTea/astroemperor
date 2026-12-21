@@ -58,11 +58,20 @@ to keep the file smaller.
   priors and convergence before interpreting rankings. A change between runs
   is flagged, not automatically interpreted as a detection or a sampling error.
 - **Overview** compares statistics, residuals, available likelihood components,
-  jitter and orbital parameters. Bracketed ranges are the parameter's prior
-  bounds, not posterior uncertainties. Derived quantities without a separate
-  prior are marked as such. The report rounds uncertainties to two significant
-  digits and estimates to the same decimal place, e.g. 3270 ± 190. This
-  changes only the display. Expand the sampling details to check evidence
+  jitter and orbital parameters. The selector above **Orbits and jitter** also
+  applies to **All parameters**. Set the initial display with
+  `sim.report_config['parameter_summary']` or `emp.report(path, parameter_summary='median')`:
+  `'mean'` shows the marginal mean ± posterior standard deviation, `'median'`
+  (default) uses asymmetric errors to the 16th and 84th percentiles, and
+  `'max'` shows the highest sampled joint posterior (MAP) with signed offsets
+  to the upper and lower bounds of the shortest contiguous 68.27% marginal
+  interval. Hover for the actual bounds. A dagger marks an estimate outside
+  its interval, where both offsets have the same sign. Prior bounds are in a
+  separate column. New reddemcee runs save these statistics before posterior
+  subsampling. Older reports estimate missing intervals from retained draws
+  when possible; [—] means an interval is unavailable. Changing the selector
+  does not change the fitted curves or residuals. The report rounds uncertainties
+  to two significant digits, e.g. 3270 ± 190. Expand the sampling details to check evidence
   estimators, settings and final inverse temperatures.
 - **Radial velocities** pairs each time or phase plot with full-fit residuals
   on a shared horizontal axis, including in PNG exports. The default orbital
@@ -263,6 +272,13 @@ of whether the sampler runs in memory or streams to disk.
 | `'standard'` (default) | Light plus the cold chain **including warm-up**, log likelihoods, log probabilities and recorded temperature diagnostics for reddemcee. |
 | `'full'` | All temperatures and the native checkpoint. Keep the entire `restore/` folder together; chains live in `backends/` rather than being duplicated. |
 | `'none'` | Only the existing outputs, without a new result snapshot. |
+
+Every completed reddemcee fit also writes `kN/restore/ensemble.npz` before
+backend cleanup, even for `'none'`. This separate warm-start file is outside
+the `results.h5` size limit. It holds the final coordinates at all temperatures,
+the final beta ladder and the parameter layout, not a chain or an RNG checkpoint.
+Its coordinate data cost approximately `8 × ntemps × nwalkers × ndim` bytes.
+Use `sim.warm_start(...)` as described in [The samplers](ug-the-samplers.md#starting-successive-models).
 
 For Light, budgeted and Standard results, the portable data live in `kN/restore/results.h5`
 (HDF5 format `astroemperor.results`, schema version 1). Standard can still be

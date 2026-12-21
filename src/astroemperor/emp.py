@@ -162,10 +162,15 @@ class emp_retainer(object):
 
     def _init_postprocess_config(self):
         self.report_config = dict(enabled=False, include_previous_runs=True, diagnostics=True, canvas=True,
-                                  posterior_samples=10_000, theme='auto')
+                                  posterior_samples=10_000, theme='auto', parameter_summary='median')
         self.result_storage = 'standard'  # or 'auto', '100 MB', 'size', 'light', 'full', 'none'
         self.result_storage_size = 100  # decimal MB per model in 'size' mode
         self.result_storage_info = None
+        self.initialisation = 'tempered'
+        self.inherit_betas = True
+        self.ensemble_path = None
+        self._warm_start_path = None
+        self._tempered_start = None
         # use as point estimate
         self.use_fit = 'max_post'
 
@@ -664,7 +669,7 @@ print('write_script() : import multiprocessing pool | ', time.time()-debug_timer
             ntemps, nwalkers, nsweeps, nsteps = self.sampler_setup
 
             if betas0 is not None:
-                aux_betas_str = f'{list(betas0)}'
+                aux_betas_str = repr([float(beta) for beta in betas0])
             else:
                 aux_betas_str = 'None'
 
@@ -813,16 +818,24 @@ def set_init():
 
 ''')
 
-        ##############
-        # TEST P0
-
-        if self.engine_config.get('vectorise', False):
-            f.write('''
+        # The previous model supplies coordinates only. Evaluate the destination
+        # prior for every row, including inherited walkers with changed bounds.
+        f.write('''
 def test_init(max_repeats=100):
     p0 = set_init()
+''')
+        if self._tempered_start is not None:
+            shared, path = self._tempered_start
+            f.write(f'    p0[:, :, {shared!r}] = np.load({path!r}, allow_pickle=False)\n')
+        f.write('''
     for repeat_number in range(max_repeats + 1):
-        # Keep temperature and walker axes for positions, flatten only for priors.
-        bad = ~np.isfinite(my_prior(p0.reshape(ntemps * nwalkers, ndim)))
+        flat = p0.reshape(ntemps * nwalkers, ndim)
+''')
+        if self.engine_config.get('vectorise', False):
+            f.write('        bad = ~np.isfinite(my_prior(flat))\n')
+        else:
+            f.write('        bad = ~np.isfinite([my_prior(row) for row in flat])\n')
+        f.write('''
         bad = bad.reshape(ntemps, nwalkers)
         if not bad.any():
             return p0
@@ -833,37 +846,6 @@ def test_init(max_repeats=100):
 
 p1 = test_init()
 ''')
-            return
-
-        f.write(f'''
-def test_init(max_repeats={100}):
-    p0 = set_init()
-
-    is_bad_position = True
-    repeat_number = 0
-
-    while is_bad_position and (repeat_number < max_repeats):
-        is_bad_position = False
-        for t in range(ntemps):
-            for n in range(nwalkers):
-                position_evaluated = p0[t][n]
-                if my_prior(position_evaluated) == -np.inf:
-                    is_bad_position = True
-                    p0[t][n] = set_init()[t][n]
-        repeat_number += 1
-        if {str(self.debug.debugging)}:
-            print('test_init ', repeat_number)
-
-    if is_bad_position:
-        print('COULDNT FIND VALID INITIAL POSITION')
-    return p0
-
-    
-p1 = test_init()
-''')
-
-        self.debug.debug_script(f, f'print("{self.temp_script}   : test_init()  pos0 | time.time()-debug_timer")')
-
 
     def _set_run(self, f):
         self.debug.debug_script(f, f'print("{self.temp_script}   : run __main__ | time.time()-debug_timer")')
@@ -970,8 +952,13 @@ adaptation_nsweeps = {self.reddemcee_discard}
         reader.backends = [HDFBackend_plus(f'{self.saveplace}/restore/backends/{self.backend_name}_{t}.h5') for t in range(ntemps)]
 
 
-        self.betas = list(reader.get_last_sample().betas)
-        self.engine_config["betas"] = self.betas
+        from .warm_start import save_ensemble
+        state = reader.get_last_sample()
+        self.ensemble_path = save_ensemble(self, state)
+        self._warm_start_path = None
+        self.betas = state.betas.tolist()
+        if self.inherit_betas:
+            self.engine_config["betas"] = self.betas.copy()
         self.engine_config["ntemps"] = len(self.betas)
 
 
@@ -982,7 +969,7 @@ adaptation_nsweeps = {self.reddemcee_discard}
                                  ntemps=ntemps,
                                  pool=None,
                                  backend=reader,
-                                 betas=self.engine_config["betas"],
+                                 betas=self.betas,
                                  **self._reddemcee_sampler_options(),
                                  )
                              
@@ -1854,8 +1841,11 @@ class emp_counsil(object):
         self.fit_max = self.chain[0][self.best_loc_post].copy()
         self.fit_mean = np.mean(self.chain[0], axis=0)
         if intervals is None:
-            self.fit_median, intervals = median_and_intervals(self.chain[0], CONFIDENCE_MASSES)
+            self.fit_median, intervals, self.fit_q16_q84, self.fit_hdi68 = median_and_intervals(
+                self.chain[0], CONFIDENCE_MASSES, report_bounds=True)
         else:
+            # Non-joint dynesty samples here are not equal-weight posterior draws.
+            self.fit_q16_q84 = self.fit_hdi68 = None
             self.fit_median = np.median(self.chain[0], axis=0)
         for level, (low, high) in enumerate(intervals, 1):
             setattr(self, f'fit_low{level}', low)
@@ -2126,6 +2116,8 @@ class emp_counsil(object):
             'value_mean': self.fit_mean[index],
             'value_median': self.fit_median[index],
             'value_max_lk': self.fit_maxlike[index],
+            'q16_q84': None if self.fit_q16_q84 is None else self.fit_q16_q84[:, index],
+            'hdi68': None if self.fit_hdi68 is None else self.fit_hdi68[:, index],
         }
         for level in range(1, len(CONFIDENCE_MASSES) + 1):
             summary[f'value_low{level}'] = getattr(self, f'fit_low{level}')[index]
@@ -2148,12 +2140,15 @@ class emp_counsil(object):
 
 
     def _update_p_extra(self, p, ch):
-        medians, intervals = median_and_intervals(ch[:, None], CONFIDENCE_MASSES)
+        medians, intervals, quantiles, hdi = median_and_intervals(
+            ch[:, None], CONFIDENCE_MASSES, report_bounds=True)
         summary = {
             'value_max': ch[self.best_loc_post],
             'value_mean': np.mean(ch),
             'value_median': medians[0],
             'value_max_lk': ch[self.best_loc_like],
+            'q16_q84': quantiles[:, 0],
+            'hdi68': hdi[:, 0],
         }
         for level, (low, high) in enumerate(intervals[:, :, 0], 1):
             summary[f'value_low{level}'] = low
@@ -2929,6 +2924,17 @@ class Simulation(emp_retainer, model_manager,
             raise ValueError('No saved model; run postprocess() first')
         return restore(self.saveplace).plot(name, **options)
 
+    def warm_start(self, source, k=None):
+        """Warm-start the next reddemcee model from a run, model, Results or NPZ.
+
+        For a run directory, k selects the source model (default: highest
+        available ensemble). Configure the destination data and priors normally.
+        The sampler recomputes all log densities and starts a fresh adaptation.
+        """
+        from .warm_start import ensemble_path
+        self._warm_start_path = ensemble_path(source, k)
+        return self
+
     def autorun(self, k_start=0, k_end=10):
         self.k_start = k_start
         self.k_end = k_end
@@ -2963,7 +2969,10 @@ class Simulation(emp_retainer, model_manager,
 
             self.logger.next_run_message()
             #self.logger._add_subtitle('~~~~~~~~~~~~~~~')
-            self._set_init_pos()
+            if self.engine__.__name__ != 'reddemcee' or self.initialisation == 'smart':
+                self._set_init_pos()
+            elif self.initialisation == 'tempered':
+                self._warm_start_path = self.ensemble_path
 
             if not self._joint_settings:
                 self._constrain_next_run()
@@ -3000,7 +3009,6 @@ class Simulation(emp_retainer, model_manager,
     def _prepare_run(self):
         from .result_storage import storage_level
         storage_level(self)  # Reject invalid retention settings before sampling.
-        self._initial_betas = self.engine_config.get('betas')
         if not (self.switch_RV or self.switch_AM):
             raise ValueError('No RV or astrometry measurements are enabled')
         if getattr(self, '_cloak_managed_run', False):
@@ -3042,6 +3050,10 @@ class Simulation(emp_retainer, model_manager,
         
 
     def _prepare_run_reddemcee(self):
+        from .warm_start import prepare_start
+        prepare_start(self)
+        betas = self.engine_config.get('betas')
+        self._initial_betas = None if betas is None else list(betas)
         ntemps, nwalkers, nsweeps, nsteps = self.sampler_setup
         niter = int(nsteps * nsweeps)
         if type(self.run_config['burnin']) == float:
@@ -3056,6 +3068,8 @@ class Simulation(emp_retainer, model_manager,
 
 
     def _prepare_run_dynesty(self):
+        if self._warm_start_path is not None:
+            raise ValueError('Tempered warm starts require reddemcee')
         # TODO: ptformargs here!
         # TODO: add other priors?
         self.ptformargs0 = []
