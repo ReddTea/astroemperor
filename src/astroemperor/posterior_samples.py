@@ -1,7 +1,36 @@
 """Cold posterior in memory, other temperatures read from the existing HDF files."""
+from contextlib import contextmanager
 import operator
 
 import numpy as np
+from reddemcee.hdf import PTHDFBackend
+
+from .postprocess import stage
+
+
+class AnalysisBackend(PTHDFBackend):
+    """Reader only. Capture native evidence inputs for this postprocess call."""
+    _capture = None
+
+    @contextmanager
+    def capture(self, sim, cache):
+        self._capture = sim, cache
+        try:
+            yield
+        finally:
+            self._capture = None
+
+    def get_value(self, name, **kwargs):
+        if self._capture is None or name != 'log_like':
+            return super().get_value(name, **kwargs)
+        sim, cache = self._capture
+        if (kwargs.get('discard', 0) != sim.reddemcee_discard
+                or kwargs.get('thin', 1) != 1 or kwargs.get('flat', False)):
+            return super().get_value(name, **kwargs)
+        with stage(sim, 'likelihood_read'):
+            values = super().get_value(name, **kwargs)
+        cache['production'] = values
+        return values
 
 
 class TemperatureSamples:
@@ -53,19 +82,43 @@ class TemperatureSamples:
         return out
 
 
-def read_temperatures(backend, cold, options, cherry):
-    posts = backend[0].get_log_prob(**options)
+def read_temperatures(backend, cold, options, cherry, *, cache=None, sim=None):
+    with stage(sim, 'log_prob_read'):
+        posts = backend[0].get_log_prob(**options)
     masks = None
     if cherry['cherry']:
         masks = []
         for t, part in enumerate(backend):
-            values = posts if t == 0 else part.get_log_prob(**options)
+            with stage(sim, 'log_prob_read'):
+                values = posts if t == 0 else part.get_log_prob(**options)
             if cherry['median']:
                 mask = values > np.median(values)
             else:
                 mask = np.max(values) - values <= cherry['diff']
             masks.append(mask)
+    production = None if cache is None else cache.get('production')
+    if production is not None:
+        # Evidence uses every retained step, whereas fit summaries may thin.
+        thin = options['thin']
+        selected = production[:, thin-1::thin, :]
+        likes = selected[0].reshape(-1).copy()
+        with stage(sim, 'mean_log_likes'):
+            cache['means'] = np.array([np.mean(row.reshape(-1) if masks is None
+                                               else row.reshape(-1)[masks[t]])
+                                       for t, row in enumerate(selected)])
+    else:
+        with stage(sim, 'likelihood_read'):
+            likes = backend[0].get_log_like(**options)
+    if cache is not None and 'snapshot_walkers' in cache:
+        # The automatic snapshot has a known size before filtering. Keep only
+        # the selected complete rows, not a second multi-GB cold chain.
+        from .sized_storage import stratified_rows, target_rows
+        walkers = cache['snapshot_walkers']
+        n = len(cold) // walkers
+        rows = stratified_rows(n, target_rows(n, walkers))
+        cache['snapshot'] = {key: values.reshape(n, walkers, *values.shape[1:])[rows]
+                             for key, values in (('chain', cold), ('log_like', likes),
+                                                 ('log_prob', posts))}
     return (TemperatureSamples(backend, 'chain', options, cold, masks),
-            TemperatureSamples(backend, 'log_like', options,
-                               backend[0].get_log_like(**options), masks),
+            TemperatureSamples(backend, 'log_like', options, likes, masks),
             TemperatureSamples(backend, 'log_prob', options, posts, masks))

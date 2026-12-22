@@ -25,6 +25,7 @@ from .qol_utils import DataWrapper, reddlog, Debugger, create_directory_structur
 from .math_utils import (find_confidence_intervals, cps, delinearize, adelinearize,
                          ensemble_autocorr_time, median_and_intervals)
 from .param_repo import format_mixture_posterior
+from .postprocess import stage
 from .reporting import (CONFIDENCE_MASSES, CHAIN_SUMMARY_COLUMNS,
                         CONSOLE_STATISTICS, DATA_STATISTICS, LATEX_STATISTICS,
                         assign_parameter_summary, iter_report_parameters,
@@ -166,6 +167,9 @@ class emp_retainer(object):
         self.result_storage = 'standard'  # or 'auto', '100 MB', 'size', 'light', 'full', 'none'
         self.result_storage_size = 100  # decimal MB per model in 'size' mode
         self.result_storage_info = None
+        self.backend_scratch = os.environ.get('ASTROEMPEROR_BACKEND_SCRATCH') or None
+        self._scratch_directory = None
+        self.postprocess_timings = {}
         self.initialisation = 'tempered'
         self.inherit_betas = True
         self.ensemble_path = None
@@ -211,8 +215,8 @@ class emp_scribe(object):
         return self._temp_directory() / self.temp_script
 
     def _backend_path(self, extension):
-        return (Path(self.saveplace) / 'restore' / 'backends' /
-                (self.backend_name + extension)).resolve()
+        folder = self._scratch_directory or Path(self.saveplace) / 'restore' / 'backends'
+        return (folder / (self.backend_name + extension)).resolve()
 
     def write_script(self):
         self._init_write_script()
@@ -710,10 +714,12 @@ _in_worker = getattr(current_process(), '_inheriting', False) or parent_process(
 if __name__ == '__main__' or (__name__ != '__mp_main__' and not _in_worker):
     my_backend = PTHDFBackend({str(self._backend_path('.h5'))!r})
 if __name__ == '__main__':
+    from astroemperor.postprocess import prepare_backend
     # Importing this script after sampling must preserve its stored chains.
     my_backend.reset(ntemps, nwalkers, ndim,
                      tsw_hist={self.engine_config["tsw_history"]},
                      smd_hist={self.engine_config["smd_history"]})
+    prepare_backend(my_backend)
 ''')
         else:
             f.write('''
@@ -893,6 +899,8 @@ adaptation_nsweeps = {self.reddemcee_discard}
                 tsw_hist={self.engine_config["tsw_history"]},
                 smd_hist={self.engine_config["smd_history"]})
 
+    from astroemperor.postprocess import prepare_backend
+    prepare_backend(saver)
     ntot = sampler.backend.iteration
     saver.grow(ntot)
     saver.random_state = sampler.backend.random_state
@@ -944,12 +952,10 @@ adaptation_nsweeps = {self.reddemcee_discard}
         '''Loads temporary model script and Backends'''
         self._load_script_models()
 
-        from reddemcee.hdf import PTHDFBackend, HDFBackend_plus
+        from .posterior_samples import AnalysisBackend
 
         ntemps, nwalkers, nsweeps, nsteps = self.sampler_setup
-        reader = PTHDFBackend(f'{self.saveplace}/restore/backends/{self.backend_name}.h5')
-
-        reader.backends = [HDFBackend_plus(f'{self.saveplace}/restore/backends/{self.backend_name}_{t}.h5') for t in range(ntemps)]
+        reader = AnalysisBackend(self._backend_path('.h5'))
 
 
         from .warm_start import save_ensemble
@@ -1221,7 +1227,8 @@ class emp_painter(object):
             'plot_gdr4': {'model_': self.model,
                           'input_theta': np.asarray(self.fit_max)},
             'plot_betas':{'betas':plot_betas_betas_disc,
-                          'logls':(np.array([np.mean(row) for row in self.likes])
+                          'logls':((self._mean_log_likes if getattr(self, '_mean_log_likes', None) is not None
+                                    else np.array([np.mean(row) for row in self.likes]))
                                    if plot_betas_betas_disc is not None else None),
                           'Z':self.evidence,
                           #'options':self.plot_betas,
@@ -1617,57 +1624,50 @@ class model_manager(object):
 
 class emp_counsil(object):
     def postprocess(self):
-        time_postprocess_init = time.time()
-        self.debug(f'postprocess() : INIT | {time.time()-self.time_init}')
-        #def _postprocess_init(self):
-        
-        self._postprocess_setup()
-
-        self._postprocess_set_samples()
-
-        self._get_fit()
-
-        self._calculate_statistics()
-
-        self._set_p_values()
-
-        self._set_additional_parameters()
-
-        # calculate gaussian mixtures, make optional
-        self._set_posteriors()
-
-        self._print_posteriors()
-
-        self._print_postproc_log()
-
-        #self._save_stuff()
-
-        self._save_chain_summary()
-        
-        self._save_latex()
-        if self.pre_analysis:
-            self._activity_postprocess()
-        if self._joint_settings:
-            report = self.joint_astrometry_report(self.ajuste)
-            with open(Path(self.saveplace) / 'restore' / 'joint_astrometry.json', 'w') as stream:
-                json.dump(report, stream, indent=2, default=_report_value)
-            for dataset, value in report['log_likelihood'].items():
-                self.logger(f'{dataset} log likelihood = {value:.6f}')
-        
-
-        ##self._save_stats()
-
-        #self.plots()
-
-        #self.time_table()
-
-        #self.log()
-
-        #self.clean_run()
-
-        if getattr(self, 'result_storage', 'none') != 'none':
-            self.save_results()
-        self.time_postprocess = time.time() - time_postprocess_init
+        started = time.perf_counter()
+        self.postprocess_timings = {}
+        self._postprocess_clock = []
+        self._post_cache = {}
+        self._mean_log_likes = None
+        try:
+            with stage(self, 'setup'):
+                self._postprocess_setup()
+            with stage(self, 'samples_and_filter'):
+                self._postprocess_set_samples()
+            with stage(self, 'fit_summaries'):
+                self._get_fit()
+            with stage(self, 'statistics'):
+                self._calculate_statistics()
+                self._set_p_values()
+            with stage(self, 'derived_parameters'):
+                self._set_additional_parameters()
+            with stage(self, 'posterior_fits'):
+                self._set_posteriors()
+            with stage(self, 'logs_and_tables'):
+                self._print_posteriors()
+                self._print_postproc_log()
+                self._save_chain_summary()
+                self._save_latex()
+            if self.pre_analysis:
+                with stage(self, 'activity'):
+                    self._activity_postprocess()
+            if self._joint_settings:
+                with stage(self, 'joint_report'):
+                    report = self.joint_astrometry_report(self.ajuste)
+                    with open(Path(self.saveplace) / 'restore' / 'joint_astrometry.json', 'w') as stream:
+                        json.dump(report, stream, indent=2, default=_report_value)
+                    for dataset, value in report['log_likelihood'].items():
+                        self.logger(f'{dataset} log likelihood = {value:.6f}')
+            if getattr(self, 'result_storage', 'none') != 'none':
+                with stage(self, 'snapshot'):
+                    self.save_results()
+        finally:
+            del self._post_cache, self._postprocess_clock
+        self.time_postprocess = time.perf_counter() - started
+        with (Path(self.saveplace) / 'restore/postprocess_timings.json').open('w') as stream:
+            json.dump(dict(total_wall_s=self.time_postprocess,
+                           scratch=getattr(self, '_scratch_directory', None) is not None,
+                           stages=self.postprocess_timings), stream, indent=2)
         if getattr(self, '_cloak_managed_run', False):
             from .cloak.run_lifecycle import finish_cloak_run
             finish_cloak_run(self)
@@ -1690,9 +1690,13 @@ class emp_counsil(object):
                 and not getattr(self, '_cloak_managed_run', False)):
             options = dict(discard=self.reddemcee_discard, thin=self.reddemcee_thin)
             self.autocorr_time = []
+            workers = min(getattr(self, 'engine_config', {}).get('vectorise_workers') or 1, 4)
             for t, part in enumerate(backend):
-                chain = part.get_chain(**options)
-                self.autocorr_time.append(ensemble_autocorr_time(chain, self.reddemcee_thin))
+                with stage(self, 'chain_read'):
+                    chain = part.get_chain(**options)
+                with stage(self, 'autocorrelation'):
+                    self.autocorr_time.append(ensemble_autocorr_time(
+                        chain, self.reddemcee_thin, workers=workers))
                 if t == 0:
                     self._cold_chain = chain.reshape(-1, chain.shape[-1])
                 del chain
@@ -1740,15 +1744,28 @@ class emp_counsil(object):
                                'flat':True}
 
         cold = vars(self).pop('_cold_chain', None)
+        if cold is None:
+            self._eager_reddemcee_samples(ntemps)
+        cache = getattr(self, '_post_cache', None) if cold is not None else None
+        if self.switch_evidence:
+            with stage(self, 'evidence'):
+                if cache is not None and hasattr(self.sampler.backend, 'capture'):
+                    # Catch the native estimator's raw production likelihoods,
+                    # without changing its input selection or numerical method.
+                    with self.sampler.backend.capture(self, cache):
+                        self.evidence = self._estimate_evidence()
+                else:
+                    self.evidence = self._estimate_evidence()
         if cold is not None:
             from .posterior_samples import read_temperatures
+            if cache is not None and self.result_storage == 'auto' and self.cherry['cherry']:
+                cache['snapshot_walkers'] = self.sampler_setup.nwalkers
             self.chain, self.likes, self.posts = read_temperatures(
-                self.sampler.backend, cold, self.reddemcee_dict, self.cherry)
-        else:
-            self._eager_reddemcee_samples(ntemps)
-
-        if self.switch_evidence:
-            self.evidence = self._estimate_evidence()
+                self.sampler.backend, cold, self.reddemcee_dict, self.cherry, cache=cache, sim=self)
+            if cache is not None:
+                self._mean_log_likes = cache.pop('means', None)
+                if self.result_storage in ('light', 'none') or not self.report_config.get('diagnostics', True):
+                    cache.pop('production', None)
 
         self.best_loc_post = np.argmax(self.posts[0])
         self.best_loc_like = np.argmax(self.likes[0])
@@ -2317,7 +2334,10 @@ class emp_counsil(object):
 
         self.logger('\nDecay Timescale, Rate, Scheme   :   ' + f'{adapt_ts}, {adapt_ra}, {adapt_sc}', save_extra_n=True)
         self.logger('\nBeta Detail                     :   ' + '[' + ', '.join('{:.4}'.format(x) for x in self.sampler.betas) + ']', save_extra_n=True)
-        self.logger('\nMean Logl Detail                :   ' + '[' + ', '.join('{:.3f}'.format(np.mean(x)) for x in self.likes) + ']', save_extra_n=True)
+        if getattr(self, '_mean_log_likes', None) is None:
+            with stage(self, 'mean_log_likes'):
+                self._mean_log_likes = np.array([np.mean(row) for row in self.likes])
+        self.logger('\nMean Logl Detail                :   ' + '[' + ', '.join('{:.3f}'.format(x) for x in self._mean_log_likes) + ']', save_extra_n=True)
         self.logger('\nMean Acceptance Fraction        :   ' + '[' + ', '.join('{:.3f}'.format(x) for x in mean_af) + ']', save_extra_n=True)
         self.logger('\nAutocorrelation Time            :   ' + '[' + ', '.join('{:.3f}'.format(x) for x in self.autocorr_time[0]) + ']', save_extra_n=True)
 
@@ -2439,6 +2459,8 @@ class emp_counsil(object):
         self.logger('Time Table', save_extra_n=True)
         self.logger.message_width("Time RUN", f": {sec_to_clock(self.time_run)}", label_width)
         self.logger.message_width("Time POSTPROCESS", f": {sec_to_clock(self.time_postprocess)}", label_width)
+        for name, elapsed in getattr(self, 'postprocess_timings', {}).items():
+            self.logger.message_width(f"  {name}", f": {elapsed['wall_s']:.3f}s wall / {elapsed['cpu_s']:.3f}s CPU", label_width)
         self.logger.message_width("Time CALCULATE GM", f": {sec_to_clock(self.time_calc_gm)}", label_width)
 
 
@@ -3052,6 +3074,10 @@ class Simulation(emp_retainer, model_manager,
     def _prepare_run_reddemcee(self):
         from .warm_start import prepare_start
         prepare_start(self)
+        from .postprocess import scratch_directory
+        self._scratch_directory = scratch_directory(self)
+        if self._scratch_directory:
+            self.logger(f'Temporary sampler files: {self._scratch_directory}')
         betas = self.engine_config.get('betas')
         self._initial_betas = None if betas is None else list(betas)
         ntemps, nwalkers, nsweeps, nsteps = self.sampler_setup
@@ -3236,10 +3262,15 @@ class Simulation(emp_retainer, model_manager,
 
         restore = Path(self.saveplace) / 'restore'
         _directory(restore)
-        _directory(restore / 'backends')
-        paths, _ = _backend_files(self, restore / 'backends')
+        folder = self._scratch_directory or restore / 'backends'
+        _directory(folder)
+        paths, _ = _backend_files(self, folder)
         for path in paths:
             path.unlink(missing_ok=True)
+        if self._scratch_directory:
+            if folder.exists() and not any(folder.iterdir()):
+                folder.rmdir()
+            self._scratch_directory = None
 
 
     def _clear_samples(self):

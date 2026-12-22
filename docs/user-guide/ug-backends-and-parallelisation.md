@@ -41,6 +41,49 @@ not thin the stored chain, change the burn-in or drop any temperatures.
 `sim.save_backends = False` removes HDF5 backends during successful
 `autorun` cleanup, after plots and logs, not on return from `run()`.
 
+### Profiling and shared filesystems
+
+Each completed postprocess writes `restore/postprocess_timings.json`. The same
+per-stage timings are available in `sim.postprocess_timings` and in the time
+table. Times are exclusive: e.g. `likelihood_read` is not included again in
+`evidence`, and `diagnostic_read` is separate from `likelihood_diagnostics`.
+Wall time includes waits; process CPU adds the work of threads. A large wall
+versus CPU gap suggests waiting, not necessarily disk I/O. Plotting, the sampler
+and HTML rendering are outside the postprocessing timer.
+
+The HDF writer groups whole walker ensembles into chunks. Streamed analysis
+reuses the evidence estimator's production likelihoods for the log and
+diagnostics. With `result_storage='auto'` and posterior filtering, the same
+unfiltered snapshot rows are selected before filtering, without a second
+cold-chain read. All temperatures still contribute to autocorrelation
+diagnostics. FFTs use up to four of the configured `vectorise_workers`.
+No extra burn-in, walker selection or thinning is applied.
+
+If the results directory is on a busy shared filesystem, point **only the
+temporary backends** at a writable, job-local disk before sampling:
+
+```python
+import os
+sim.backend_scratch = os.environ['LOCAL_SCRATCH']  # if provided by your cluster
+sim.result_storage = 'auto'
+sim.save_backends = False
+```
+
+Alternatively export `ASTROEMPEROR_BACKEND_SCRATCH` before creating the
+simulation. The default is to use the normal output directory. Verify that the
+path is actually local and has sufficient space **per concurrent job**. Allow
+at least `8 * ntemps * nwalkers * nsweeps * nsteps * (ndim + 2)` bytes plus HDF
+overhead and headroom. At 12 × 512 × 40,000 × 1 and 29 dimensions the raw
+payload alone is about 57 GiB. Do not use a RAM-backed disk unless it is
+included in your memory reservation.
+
+Each model gets a unique directory. Successful `autorun()` cleans only its
+own disposable files; standalone `run()` and failed runs leave them in place.
+Job-local files may disappear when a scheduler releases a node. The portable
+results, final ensemble, logs and plots remain under the normal run directory.
+Set `save_backends=True` or `result_storage='full'` before sampling to keep the
+original backends there instead. CLOAK-managed runs use their own cleanup.
+
 ## Multiprocessing
 
 Multiprocessing distributes scalar likelihood evaluations among workers. Set `sim.multiprocess_method` to select a pool:

@@ -117,29 +117,43 @@ def median_and_intervals(chain, masses, *, report_bounds=False):
     return medians, intervals
 
 
-def ensemble_autocorr_time(chain, thin=1, *, warn=True):
+def ensemble_autocorr_time(chain, thin=1, *, warn=True, workers=1):
     """emcee's per-walker normalised ACF, batched over walkers and dimensions."""
-    from emcee.autocorr import auto_window, next_pow_two
+    from emcee.autocorr import auto_window
+    from scipy.fft import next_fast_len
     import logging
 
     steps, walkers, ndim = chain.shape
     if not steps:
         raise ValueError('No retained steps for autocorrelation estimation')
-    nfft = 2 * next_pow_two(steps)
+    # Linear autocorrelation needs at least 2*N-1 points, not a power of two.
+    nfft = next_fast_len(2 * steps, real=True)
     # Bound FFT workspace even when the chain has many walkers. Each walker
     # is normalised separately; averaging raw spectra would bias the estimate.
     batch = max(1, 262144 // (ndim * nfft))
-    spectrum = np.zeros((ndim, nfft // 2 + 1))
-    for start in range(0, walkers, batch):
-        series = chain[:, start:start + batch].transpose(1, 2, 0).copy()
-        series -= series.mean(axis=-1, keepdims=True)
-        energy = np.einsum('...i,...i->...', series, series)
-        transform = np.fft.rfft(series, n=nfft)
-        power = transform.real**2 + transform.imag**2
-        # As in emcee, a zero-variance walker gives an undefined estimate.
-        with np.errstate(invalid='ignore', divide='ignore'):
-            power /= energy[..., None]
-        spectrum += power.sum(axis=0)
+
+    def accumulate(starts):
+        spectrum = np.zeros((ndim, nfft // 2 + 1))
+        for start in starts:
+            series = chain[:, start:start + batch].transpose(1, 2, 0).copy()
+            series -= series.mean(axis=-1, keepdims=True)
+            energy = np.einsum('...i,...i->...', series, series)
+            transform = np.fft.rfft(series, n=nfft)
+            power = transform.real**2 + transform.imag**2
+            # As in emcee, a zero-variance walker gives an undefined estimate.
+            with np.errstate(invalid='ignore', divide='ignore'):
+                power /= energy[..., None]
+            spectrum += power.sum(axis=0)
+        return spectrum
+
+    starts = range(0, walkers, batch)
+    if workers > 1 and len(starts) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        # Fixed partitions and reduction order, independent of thread scheduling.
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            spectrum = sum(pool.map(accumulate, np.array_split(starts, workers)))
+    else:
+        spectrum = accumulate(starts)
     # Linearity permits a single inverse transform per parameter.
     acf = np.fft.irfft(spectrum / walkers, n=nfft)[:, :steps]
     taus = 2 * np.cumsum(acf, axis=1) - 1

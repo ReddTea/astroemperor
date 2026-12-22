@@ -5,8 +5,10 @@ import h5py
 import numpy as np
 from scipy.special import logsumexp
 
+from .postprocess import stage
 
-def reduce_temperatures(folder, backend, betas, *, evidence=True):
+
+def reduce_temperatures(folder, backend, betas, *, evidence=True, production=None, sim=None):
     """Stream walker likelihoods once. Rows run cold to hot, columns are steps.
 
     The bridge quantities are log means over walkers, NOT means of log weights.
@@ -27,9 +29,18 @@ def reduce_temperatures(folder, backend, betas, *, evidence=True):
                 raise ValueError('Likelihood and temperature histories have different lengths')
             walkers = likelihood.shape[1]
             chunk = max(1, 500_000 // walkers)
-            for start in range(0, n, chunk):
-                sl = slice(start, min(n, start + chunk))
-                rows = likelihood[sl].astype(float, copy=False)
+            split = n if production is None else n - production.shape[1]
+            start = 0
+            while start < n:
+                if start < split:
+                    sl = slice(start, min(split, start + chunk))
+                    with stage(sim, 'diagnostic_read'):
+                        rows = likelihood[sl].astype(float, copy=False)
+                else:
+                    sl = slice(start, min(n, start + chunk))
+                    # median partitions its input; never modify the estimator's array.
+                    rows = production[i, start-split:sl.stop-split].astype(float, copy=True)
+                start = sl.stop
                 if evidence:
                     means[i, sl] = rows.mean(axis=1)
                     if i:
@@ -51,7 +62,8 @@ def save_evidence_series(sim, out, betas, *, evidence=None):
     if evidence is None:
         evidence = sim.switch_evidence
     reduced = reduce_temperatures(sim._backend_path('.h5').parent, sim.backend_name, betas,
-                                  evidence=evidence)
+                                  evidence=evidence, sim=sim,
+                                  production=getattr(sim, '_post_cache', {}).get('production'))
     out.require_group('history').create_dataset('median_log_like', data=reduced.pop('median_log_like'),
                                                 compression='lzf', shuffle=True)
     if not evidence:

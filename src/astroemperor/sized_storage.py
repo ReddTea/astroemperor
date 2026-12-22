@@ -93,12 +93,17 @@ def _median_check(meta, chain, rows):
 
 
 def save_posterior(out, meta, arrays, iterations, budget, reserve, omitted=(), suggested_overhead=0,
-                   *, raw_backend=False):
+                   *, raw_backend=False, preselected=False):
     """Write unfiltered ensembles from the production arrays or a raw checkpoint."""
     thin, discard = int(meta['thin']), int(meta['discard'])
     n = (iterations - discard) // thin
     walkers = arrays['chain'].shape[1]
-    if n < 1 or not walkers or any(a.shape[1] != walkers or len(a) < (iterations if raw_backend else n)
+    required = iterations if raw_backend else n
+    if preselected:
+        if budget is not None or raw_backend or not meta['settings']['cherry']['cherry']:
+            raise ValueError('Preselected rows require an automatic unfiltered snapshot')
+        required = target_rows(n, walkers)
+    if n < 1 or not walkers or any(a.shape[1] != walkers or len(a) < required
                                    for a in arrays.values()):
         raise ValueError('Cannot retain an empty or misaligned posterior')
     row_bytes = 8 + sum(a.dtype.itemsize * math.prod(a.shape[1:]) for a in arrays.values())
@@ -117,6 +122,8 @@ def save_posterior(out, meta, arrays, iterations, budget, reserve, omitted=(), s
     steps = discard + (rows + 1) * thin
     cold['steps'] = steps
     indices = steps - 1 if raw_backend else rows
+    if preselected:
+        indices = np.arange(count)
     block = max(1, 8 * MB // row_bytes)
     for name, values in arrays.items():
         saved = cold.create_dataset(name, (count, *values.shape[1:]), dtype=values.dtype)

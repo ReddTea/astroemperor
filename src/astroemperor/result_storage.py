@@ -11,6 +11,7 @@ import numpy as np
 
 from .param_repo import ParameterLayout, physical_orbit_parameters
 from .reporting import CHAIN_SUMMARY_COLUMNS, STATISTIC_LABELS, iter_report_parameters
+from .postprocess import stage
 from .sized_storage import MB, history_plan, save_posterior, size_budget
 
 FORMAT = 'astroemperor.results'
@@ -185,33 +186,51 @@ def _save_sampler(sim, out, meta):
         if key in keep:
             history[key] = values
     if 'median_log_like' in keep:
-        save_evidence_series(sim, out, betas, evidence=sim.switch_evidence and 'evidence_series' in keep)
+        with stage(sim, 'likelihood_diagnostics'):
+            save_evidence_series(sim, out, betas, evidence=sim.switch_evidence and 'evidence_series' in keep)
     if meta['storage'] == 'full':
         # Keep the original checkpoint with all temperatures, including RNG state.
+        # A caller may switch to 'full' *after* sampling into job-local scratch.
+        if getattr(sim, '_scratch_directory', None):
+            import shutil
+            from .cloak.run_cleanup import _backend_files, _directory
+            dest = Path(sim.saveplace) / 'restore' / 'backends'
+            _directory(dest)
+            paths, _ = _backend_files(sim, sim._scratch_directory)
+            for path in paths:
+                if not path.is_file() or path.is_symlink() or (dest / path.name).is_symlink():
+                    raise ValueError(f'Invalid scratch checkpoint: {path.name}')
+                shutil.copy2(path, dest / path.name)
         meta['backend'] = sim.backend_name
         meta['ntemps'] = sim.sampler_setup.ntemps
         return
     if sized:
-        n = betas.shape[1]
-        discard, thin = meta['discard'], meta['thin']
-        count = (n - discard) // thin
-        if sim.cherry['cherry']:
-            # In-memory arrays were filtered and no longer have a walker axis.
-            with h5py.File(sim._backend_path('_0.h5'), 'r') as raw:
-                arrays = {name: raw['mcmc'][name] for name in SAMPLES}
-                return save_posterior(out, meta, arrays, n, budget, reserve, omitted,
-                                      suggested_overhead, raw_backend=True)
-        # Reuse the postprocessor's cold arrays, without rereading the checkpoint.
-        arrays = dict(chain=sim.chain[0].reshape(count, -1, len(meta['free_names'])),
-                      log_like=sim.likes[0].reshape(count, -1),
-                      log_prob=sim.posts[0].reshape(count, -1))
-        return save_posterior(out, meta, arrays, n, budget, reserve, omitted, suggested_overhead)
+        with stage(sim, 'posterior_storage'):
+            return _save_cold(sim, out, meta, betas.shape[1], budget, reserve, omitted, suggested_overhead)
     with h5py.File(sim._backend_path('_0.h5'), 'r') as raw:
         source = raw['mcmc']
         cold = out.create_group('cold')
         cold.attrs['iteration'] = source.attrs['iteration']
         for name in SAMPLES:
             source.copy(name, cold)
+
+
+def _save_cold(sim, out, meta, n, budget, reserve, omitted, suggested_overhead):
+    discard, thin = meta['discard'], meta['thin']
+    count = (n - discard) // thin
+    snapshot = getattr(sim, '_post_cache', {}).get('snapshot')
+    if snapshot is not None and budget is None:
+        return save_posterior(out, meta, snapshot, n, budget, reserve, omitted,
+                              suggested_overhead, preselected=True)
+    if sim.cherry['cherry']:
+        # Re-saving after postprocess or using the eager backend.
+        with h5py.File(sim._backend_path('_0.h5'), 'r') as raw:
+            arrays = {name: raw['mcmc'][name] for name in SAMPLES}
+            return save_posterior(out, meta, arrays, n, budget, reserve, omitted,
+                                  suggested_overhead, raw_backend=True)
+    cold = dict(chain=sim.chain[0], log_like=sim.likes[0], log_prob=sim.posts[0])
+    arrays = {name: values.reshape(count, -1, *values.shape[1:]) for name, values in cold.items()}
+    return save_posterior(out, meta, arrays, n, budget, reserve, omitted, suggested_overhead)
 
 
 def _activity_inputs(sim):
