@@ -67,6 +67,10 @@ class ReportTests(unittest.TestCase):
         output = result.report(posterior_samples=100, theme='dark')
         self.assertEqual(output, model.parent / 'report.html')
         page = payload(output)
+        html = output.read_text()
+        self.assertIn('class="brand"', html)
+        self.assertIn('aria-label="EMPEROR · Ecliptic"', html)
+        self.assertNotIn('docs/img/', html)
         self.assertEqual(page['selected'], ['run_10', 1])
         self.assertEqual(page['theme'], 'dark')
         self.assertEqual(len(page['runs']), 1)
@@ -90,6 +94,9 @@ class ReportTests(unittest.TestCase):
         sim = emp.Simulation()
         sim.saveplace = str(model)
         self.assertFalse(sim.report_config['enabled'])
+        self.assertEqual(sim.report_config['theme'], 'monokai')
+        self.assertEqual(payload(target)['theme'], 'monokai')
+        self.assertIn('<option value="monokai">Monokai</option>', target.read_text())
         self.assertEqual(sim.report(posterior_samples=0), target)
         with patch('astroemperor.target_report._payload', side_effect=ValueError):
             original = target.read_bytes()
@@ -193,7 +200,12 @@ class ReportTests(unittest.TestCase):
         html = report.read_text()
         self.assertNotIn(target, html)
         self.assertEqual(payload(report)['target'], target)
-        self.assertNotRegex(html, r'<script[^>]*\bsrc=|<link[^>]*\bhref=|\bfetch\(')
+        # Only the bundled favicon may appear in a link; never fetch external assets.
+        svg = Path(__file__).resolve().parents[1] / 'docs/img/favicon.svg'
+        icon = base64.b64encode(svg.read_bytes()).decode('ascii')
+        tag = f'<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,{icon}">'
+        self.assertEqual(html.count(tag), 1)
+        self.assertNotRegex(html.replace(tag, ''), r'<script[^>]*\bsrc=|<link[^>]*\bhref=|\bfetch\(')
         for options in [dict(theme='invalid'), dict(posterior_samples=-1), dict(output='bad.h5')]:
             with self.assertRaises(ValueError):
                 emp.report(folder, **options)

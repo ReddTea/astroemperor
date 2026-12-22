@@ -1,19 +1,30 @@
 :root{color-scheme:light dark;--ink:light-dark(#172a38,#e1ecf5);--note:light-dark(#546777,#a9baca);--rule:light-dark(#dbe3e9,#354552);--paper:light-dark(#fff,#141d25);--soft:light-dark(#f3f7f9,#212e38);--bg:light-dark(#f5f8fa,#10171d);--warn:light-dark(#835013,#ffd087);--warnbg:light-dark(#fff6e6,#352b20);--accent:light-dark(#00766a,#60d5bc);
   --temperature-rim:light-dark(transparent,rgba(240,245,255,.45));
   --plot-font:"DejaVu Sans Mono",Menlo,Consolas,"Liberation Mono",monospace;
-  /* Matplotlib's default Tableau cycle, indexed by model or instrument. */
-  --c0:#1f77b4;--c1:#ff7f0e;--c2:#2ca02c;--c3:#d62728;--c4:#9467bd;
-  --c5:#8c564b;--c6:#e377c2;--c7:#7f7f7f;--c8:#bcbd22;--c9:#17becf;
+  /* Keep the Canvas / Tableau cycle for white-background PNGs and classic themes. */
+  --print0:#1f77b4;--print1:#ff7f0e;--print2:#2ca02c;--print3:#d62728;--print4:#9467bd;
+  --print5:#8c564b;--print6:#e377c2;--print7:#7f7f7f;--print8:#bcbd22;--print9:#17becf;
+  --c0:var(--print0);--c1:var(--print1);--c2:var(--print2);--c3:var(--print3);--c4:var(--print4);
+  --c5:var(--print5);--c6:var(--print6);--c7:var(--print7);--c8:var(--print8);--c9:var(--print9);
   --mint:light-dark(#e6f5f1,#1b3937)}
+/* Monokai: warm graphite, ivory text and distinct model / instrument hues. */
+:root[data-theme=monokai]{
+  color-scheme:dark;
+  --bg:#1c1d19;--paper:#272822;--soft:#33342d;--rule:#494a41;
+  --ink:#f8f8f2;--note:#c3c2b6;--accent:#a6e22e;--mint:#323c23;
+  --warn:#ffb450;--warnbg:#403322;
+  --c0:#66d9ef;--c1:#fd971f;--c2:#a6e22e;--c3:#ff528b;--c4:#b698ff;
+  --c5:#e6db74;--c6:#72e5b3;--c7:#d3cec2;--c8:#ff7865;--c9:#82aaff;
+}
 :root[data-theme=dark]{color-scheme:dark}
 :root[data-theme=light]{color-scheme:light}
 *{box-sizing:border-box}
 body{margin:0;padding:24px 18px 40px;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
 .sheet{margin:auto;max-width:1120px;overflow:hidden;border-radius:16px;border:1px solid var(--rule);background:var(--paper);box-shadow:0 4px 22px #172a3805}
 main{padding:22px 26px 28px}
-header,footer,.brand,.bar,.group,.tools,.line,.legend,nav,.check{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header,footer,.bar,.group,.tools,.line,.legend,nav,.check{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
 header,footer{padding:12px 26px;background:var(--soft);color:var(--note);font-size:12px}
-.brand{font-size:11px;letter-spacing:.16em;color:var(--accent);gap:8px}
+.brand{display:block;width:clamp(112px,36vw,164px);height:auto;color:light-dark(#21221f,#f8f8f2);--orbit:light-dark(#7854cc,#b59aff)}
 footer,.bar{justify-content:space-between}
 footer{border-top:1px solid var(--rule);font-size:11px}
 .grow{flex:1}
@@ -87,6 +98,14 @@ details table{color:var(--ink)}
 .matrix td,.matrix th{padding:3px 5px;text-align:center}
 .matrix td:first-child{text-align:left}
 .matrix button{font-size:11px;min-width:42px;border:0;padding:4px;min-height:26px}
+[data-theme=monokai] nav button[aria-pressed=true]{color:var(--c3)}
+[data-theme=monokai] nav button[aria-pressed=true]{border-color:currentColor}
+[data-theme=monokai] .group button[aria-pressed=true]{color:var(--accent)}
+[data-theme=monokai] .score,[data-theme=monokai] .asym,[data-theme=monokai] a{color:var(--c0)}
+[data-theme=monokai] #estimates td:nth-child(2){color:var(--c4)}
+[data-theme=monokai] tr.active{background:var(--mint)}
+[data-theme=monokai] tr.active td:first-child{box-shadow:inset 2px 0 var(--accent);padding-left:10px}
+[data-theme=monokai] ::selection{background:#585549;color:var(--ink)}
 @media(max-width:760px){.grid{grid-template-columns:1fr}body{padding:0}.sheet{border:0;border-radius:0}main,header,footer{padding:14px}nav{gap:4px 13px}nav button{padding:7px 0}h1{font-size:24px}.crumb{display:none}th,td{padding:7px 5px;font-size:12px}.lbl select{max-width:190px}#models{margin-top:12px}.group button{padding:6px 9px}}
 @media(pointer:coarse){button,.check,select{min-height:40px}}
 @media print{body{padding:0}.sheet{box-shadow:none;border:0}button,.tools{display:none}.figure,table{break-inside:avoid}}

@@ -338,7 +338,12 @@ function renderFigure(p,canvas,printing){
   const scale=printing?3:Math.min(3,Math.max(2,window.devicePixelRatio||1));
   const h=printing?(o.square?920:o.residuals?760:600):(o.height??260)+84;
   const paper=printing?'#fff':css('--paper');
-  const paint=c=>printing&&c==='var(--ink)'?'#151515':printing&&c==='var(--note)'?'#555':tint(c);
+  const paint=c=>{
+    if(!printing)return tint(c);
+    if(c==='var(--ink)')return '#151515';
+    if(c==='var(--note)')return '#555';
+    return tint(c.replace('var(--c','var(--print'));
+  };
   if(!printing)canvas.style.height=h+'px';
   canvas.width=w*scale;canvas.height=h*scale;
   const ctx=canvas.getContext('2d');

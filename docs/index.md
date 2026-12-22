@@ -1,4 +1,5 @@
-# EMPEROR
+# ![EMPEROR](img/dark/logo.svg#only-dark){width="440"}![EMPEROR](img/light/logo.svg#only-light){width="440"} {#emperor}
+
 Exoplanet Mcmc Parallel tEmpering for Rv Orbit Retrieval.
 
 

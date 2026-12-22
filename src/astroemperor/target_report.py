@@ -89,14 +89,14 @@ def _payload(runs, selected, count, seed, burnin, thin, theme, diagnostics=True,
 
 
 def report(path, output=None, *, include_previous_runs=False, posterior_samples=10_000,
-           seed=0, burnin=None, thin=None, theme='auto', diagnostics=True, independent_runs=None,
+           seed=0, burnin=None, thin=None, theme='monokai', diagnostics=True, independent_runs=None,
            canvas=True, parameter_summary='median'):
     """Write a portable report. parameter_summary selects the initial Overview display."""
     if parameter_summary not in ('mean', 'median', 'max'):
         raise ValueError('parameter_summary must be mean, median or max')
     count = _index(posterior_samples, 'posterior_samples')
-    if theme not in ('auto', 'light', 'dark'):
-        raise ValueError('theme must be auto, light or dark')
+    if theme not in ('monokai', 'auto', 'light', 'dark'):
+        raise ValueError('theme must be monokai, auto, light or dark')
     selected = path if isinstance(path, Results) else None
     source = selected.saveplace if selected is not None else Path(path).expanduser().resolve(strict=True)
     directory, runs = _runs(source, include_previous_runs)

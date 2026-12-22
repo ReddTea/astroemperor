@@ -162,7 +162,7 @@ class emp_retainer(object):
 
     def _init_postprocess_config(self):
         self.report_config = dict(enabled=False, include_previous_runs=True, diagnostics=True, canvas=True,
-                                  posterior_samples=10_000, theme='auto', parameter_summary='median')
+                                  posterior_samples=10_000, theme='monokai', parameter_summary='median')
         self.result_storage = 'standard'  # or 'auto', '100 MB', 'size', 'light', 'full', 'none'
         self.result_storage_size = 100  # decimal MB per model in 'size' mode
         self.result_storage_info = None

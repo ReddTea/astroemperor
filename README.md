@@ -1,4 +1,10 @@
-# EMPEROR
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/dark/logo.svg">
+    <img src="docs/img/light/logo.svg" alt="EMPEROR" width="440">
+  </picture>
+</h1>
+
 Exoplanet Mcmc Parallel tEmpering for Rv Orbit Retrieval
 
 # Overview

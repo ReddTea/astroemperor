@@ -22,7 +22,7 @@ To generate it automatically **once at the end of** `autorun()`:
 
 ```python
 sim.report_config.update(enabled=True, include_previous_runs=True,
-                         posterior_samples=10_000, theme='auto')
+                         posterior_samples=10_000, theme='monokai')
 sim.autorun(0, 5)
 print(sim.report_path)
 ```
@@ -31,7 +31,11 @@ Automatic export is off by default. After postprocessing you can also call
 `sim.report()` manually. A simulation includes the target's other runs by
 default. A restored result or an explicit run path includes only that run
 unless you pass `include_previous_runs=True`. When given a target directory,
-all completed runs are included. Choose `theme='light'`, `'dark'` or `'auto'`.
+all completed runs are included. The default `theme='monokai'` uses a warm dark
+background with bright model and instrument colours. Switch via **Colour theme**
+or choose `'light'`, `'dark'` or `'auto'` (system) at export. Temperature traces
+keep the EMPEROR colour map. PNG exports retain the white background and
+Tableau cycle, and saved Canvas images are unchanged.
 
 Saved Canvas figures in each model's `plots/models/`, `plots/betas/`,
 `plots/arviz/corner *.png` and `plots/posteriors/scatter/0_temp/`

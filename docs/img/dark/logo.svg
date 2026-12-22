@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -10 816 108" role="img" aria-label="EMPEROR · Ecliptic">
+  <title>EMPEROR · Ecliptic</title>
+  <g transform="translate(0 0) scale(1 0.87)">
+    <path fill="#f8f8f2" fill-rule="evenodd" d="M0 0H95V14H0ZM0 43H80V57H0ZM0 86H95V100H0Z"/>
+    <g transform="translate(116 0) scale(1 1)">
+      <path fill="#f8f8f2" fill-rule="evenodd" d="M0 100V0H15L56 63L97 0H112V100H98V22L57 85H55L14 22V100Z"/>
+    </g>
+    <g transform="translate(250 0) scale(1 1)">
+      <path fill="#f8f8f2" fill-rule="evenodd" d="M0 100V0H47C71 0 85 12 85 34S69 68 47 68H14V100ZM14 12V56H46Q71 56 71 34T46 12Z"/>
+    </g>
+    <g transform="translate(353 0) scale(1 1)">
+      <path fill="#f8f8f2" fill-rule="evenodd" d="M0 0H95V14H0ZM0 43H80V57H0ZM0 86H95V100H0Z"/>
+    </g>
+    <g transform="translate(470 0) scale(1 1)">
+      <path fill="#f8f8f2" fill-rule="evenodd" d="M0 100V0H48C71 0 85 12 85 32Q85 57 60 63L91 100H73L44 65H14V100ZM14 12V53H47C63 53 71 46 71 32C71 19 63 12 47 12Z"/>
+    </g>
+    <g transform="translate(583 0) scale(1 1)">
+      <g transform="rotate(-30 50 50)">
+        <path fill="#f8f8f2" fill-rule="evenodd" d="M0 44A50 50 0 0 1 100 44H86A36 36 0 0 0 14 44ZM0 56H14A36 36 0 0 0 86 56H100A50 50 0 0 1 0 56Z"/>
+        <path fill="none" stroke="#b59aff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" d="M-14 50H111"/>
+        <circle cx="79" cy="50" r="9" fill="#b59aff"/>
+      </g>
+    </g>
+    <g transform="translate(708 0) scale(1 1)">
+      <path fill="#f8f8f2" fill-rule="evenodd" d="M0 100V0H48C71 0 85 12 85 32Q85 57 60 63L91 100H73L44 65H14V100ZM14 12V53H47C63 53 71 46 71 32C71 19 63 12 47 12Z"/>
+    </g>
+  </g>
+</svg>

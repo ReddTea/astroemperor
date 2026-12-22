@@ -1,4 +1,4 @@
-site_name: emperor
+site_name: EMPEROR
 site_description: Exoplanet Mcmc Parallel tEmpering for Rv Orbit Retrieval
 site_author: Pablo A. Pena R.
 
@@ -74,7 +74,8 @@ theme:
 
   features:
     - header.autohide
-    # favicon: fontawesome/solid/chess-king
+  logo: img/dark/symbol.svg
+  favicon: img/favicon.svg
   icon:
     repo: fontawesome/brands/github
 
